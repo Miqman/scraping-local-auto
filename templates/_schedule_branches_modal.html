@@ -1,0 +1,49 @@
+<div class="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-[1px] flex items-center justify-center p-4"
+     onclick="if (event.target === this) closeModal()">
+  <div class="card w-full max-w-md shadow-modal" role="dialog" aria-modal="true" aria-label="Atur cabang jadwal otomatis">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-hairline">
+      <div>
+        <h2 class="text-[16px] font-semibold text-ink">Cabang Jadwal Otomatis</h2>
+        <p class="text-[12px] text-muted mt-0.5">{{ account.label }} · <span class="font-mono">{{ account.pos_code }}</span></p>
+      </div>
+      <button type="button" onclick="closeModal()" class="p-1.5 rounded-control text-muted hover:bg-hairline-subtle cursor-pointer" aria-label="Tutup">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+    <form id="schedule-branches-form" hx-post="/accounts/{{ account.id }}/schedule-branches" hx-swap="none" class="p-5 space-y-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      {% if branches %}
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="toggleAllBranches(true, '#schedule-branches-form input[name=branches]')"
+          class="text-[12px] text-primary hover:underline cursor-pointer">Pilih semua</button>
+        <button type="button" onclick="toggleAllBranches(false, '#schedule-branches-form input[name=branches]')"
+          class="text-[12px] text-primary hover:underline cursor-pointer">Kosongkan</button>
+      </div>
+      <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+        {% for b in branches %}
+        <label class="flex items-center gap-3 px-3 py-2.5 rounded-control border border-hairline cursor-pointer transition-colors has-[:checked]:bg-primary-subtle has-[:checked]:border-primary/30 hover:bg-surface-hover">
+          <input type="checkbox" name="branches" value="{{ b.branch_key }}" {% if b.selected %}checked{% endif %}
+            class="w-4 h-4 rounded accent-primary cursor-pointer">
+          <span class="font-mono text-[12px] text-muted">{{ b.branch_key }}</span>
+          <span class="text-[13px] font-medium text-ink">{{ b.branch_name }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <p class="text-[11px] text-subtle leading-snug">
+        Cabang terpilih dipakai setiap kali jadwal otomatis berjalan (tidak berubah oleh Job Baru manual).
+      </p>
+      <div class="flex items-center justify-end gap-2.5 pt-1">
+        <button type="button" onclick="closeModal()" class="btn-secondary">Batal</button>
+        <button type="submit" class="btn-primary"><i data-lucide="check" class="w-4 h-4"></i> Simpan</button>
+      </div>
+      {% else %}
+      <p class="text-[13px] text-muted leading-relaxed">
+        Belum ada daftar cabang untuk akun ini. Jalankan 1 job dulu agar daftar cabang diambil dari POS.
+      </p>
+      <div class="flex items-center justify-end pt-1">
+        <button type="button" onclick="closeModal()" class="btn-secondary">Tutup</button>
+      </div>
+      {% endif %}
+    </form>
+  </div>
+</div>

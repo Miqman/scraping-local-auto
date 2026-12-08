@@ -25,7 +25,7 @@
     {% set steps = [
       ('settings', 'Atur sekali', 'Host, port, username, password server FTP. Password terenkripsi AES-256-GCM, kunci di OS keychain.'),
       ('upload-cloud', 'Kirim otomatis', 'Aktifkan per akun di tabel Akun Merchant, atau centang Kirim otomatis via FTP saat membuat job. Excel dikirim setelah job selesai.'),
-      ('folder', 'Folder tujuan', 'File masuk ke /{pos}/{username}/ di server (nama disanitasi), nama file sama dengan Export Excel.'),
+      ('folder', 'Folder tujuan', 'File masuk ke /{pos}/{username}/ di server dengan nama {pos}_{label}_{tanggal}.xlsx (tanggal sama otomatis menimpa file lama).'),
       ('rotate-ccw', 'Gagal? Retry otomatis', 'Gangguan jaringan dicoba ulang berkala (maks 5 attempt). Auth/FTP error berhenti sampai kirim ulang manual dari halaman job.')
     ] %}
     <ol class="space-y-3.5">

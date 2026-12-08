@@ -1,9 +1,10 @@
 {% macro badge(status, label) %}
 {%- set cls = {'queued': 'badge-neutral', 'pending': 'badge-neutral', 'running': 'badge-running',
-               'waiting_user': 'badge-waiting', 'done': 'badge-done', 'partial': 'badge-waiting',
-               'failed': 'badge-failed'} -%}
+               'waiting_user': 'badge-waiting', 'awaiting_branches': 'badge-waiting',
+               'done': 'badge-done', 'partial': 'badge-waiting', 'failed': 'badge-failed'} -%}
 {%- set icon = {'queued': 'clock', 'pending': 'clock', 'running': 'loader-circle',
-                'waiting_user': 'hand', 'done': 'check', 'partial': 'triangle-alert', 'failed': 'x'} -%}
+                'waiting_user': 'hand', 'awaiting_branches': 'list-checks',
+                'done': 'check', 'partial': 'triangle-alert', 'failed': 'x'} -%}
 <span class="{{ cls.get(status, 'badge-neutral') }}">
   <i data-lucide="{{ icon.get(status, 'circle') }}" class="w-3 h-3 {% if status == 'running' %}animate-spin{% endif %}"></i>{{ label }}
 </span>

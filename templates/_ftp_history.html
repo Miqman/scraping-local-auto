@@ -1,17 +1,29 @@
 {% import "macros.html" as m %}
 <section id="ftp-history" class="card overflow-hidden"
-  hx-get="/partials/ftp-history" hx-trigger="refreshFtpHistory from:body" hx-target="this" hx-swap="outerHTML">
-  <div class="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3">
+  hx-get="/partials/ftp-history" hx-trigger="refreshFtpHistory from:body" hx-target="this" hx-swap="outerHTML"
+  hx-vals='js:{q: document.getElementById("ftp-q") ? document.getElementById("ftp-q").value : "", page: 1}'>
+  <div class="px-5 py-4 border-b border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
     <div>
-      <div class="overline mb-1">Riwayat · 50 terakhir</div>
+      <div class="overline mb-1">Riwayat · {{ uploads.total }} total</div>
       <h2 class="text-[16px] font-semibold text-ink">Riwayat kirim FTP</h2>
     </div>
-    <button type="button" class="btn-ghost px-3" title="Muat ulang riwayat"
-      hx-get="/partials/ftp-history" hx-target="#ftp-history" hx-swap="outerHTML">
-      <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh
-    </button>
+    <div class="flex items-center gap-2.5 flex-wrap">
+      <div id="ftp-search" hx-preserve class="relative flex-1 sm:flex-initial">
+        <i data-lucide="search" class="w-4 h-4 text-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+        <input id="ftp-q" name="q" type="text" value="{{ uploads.q }}" placeholder="Cari akun, POS, tanggal, file, status…"
+          class="control w-full sm:w-72 pl-9 pr-3" aria-label="Cari riwayat kirim FTP"
+          hx-get="/partials/ftp-history" hx-trigger="keyup changed delay:300ms"
+          hx-target="#ftp-history" hx-swap="outerHTML"
+          hx-vals='js:{q: document.getElementById("ftp-q").value, page: 1}'>
+      </div>
+      <button type="button" class="btn-ghost px-3 shrink-0" title="Muat ulang riwayat"
+        hx-get="/partials/ftp-history" hx-target="#ftp-history" hx-swap="outerHTML"
+        hx-vals='js:{q: document.getElementById("ftp-q") ? document.getElementById("ftp-q").value : "", page: {{ uploads.page }}}'>
+        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh
+      </button>
+    </div>
   </div>
-  {% if uploads %}
+  {% if uploads.rows %}
   <div class="overflow-x-auto [contain:paint]">
     <table class="w-full text-left border-collapse">
       <thead>
@@ -27,7 +39,7 @@
         </tr>
       </thead>
       <tbody class="divide-y divide-hairline text-[13px]">
-        {% for u in uploads %}
+        {% for u in uploads.rows %}
         <tr class="hover:bg-surface-hover transition-colors">
           <td class="py-3.5 pl-5 pr-4 whitespace-nowrap">
             <a href="/jobs/{{ u.job_id }}" class="font-semibold text-primary hover:underline tabular-nums">#{{ u.job_id }}</a>
@@ -59,12 +71,49 @@
             <div class="flex items-start gap-2">
               <span class="font-mono text-[11px] font-semibold text-danger bg-danger-bg px-1.5 py-0.5 rounded shrink-0">{{ code }}</span>
               <span class="text-[12px] text-muted leading-snug line-clamp-2" title="{{ u.error | redact }}">{{ u.error | redact }}</span>
+            </div>
             {% else %}<span class="text-subtle">—</span>{% endif %}
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
+  </div>
+  <div class="px-5 py-3.5 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px] text-muted">
+    <div class="tabular-nums">
+      Menampilkan <span class="font-semibold text-ink">{{ (uploads.page - 1) * uploads.page_size + 1 }}–{{ [uploads.page * uploads.page_size, uploads.total] | min }}</span>
+      dari <span class="font-semibold text-ink">{{ uploads.total }}</span> riwayat
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button type="button" {% if uploads.page <= 1 %}disabled{% endif %}
+        hx-get="/partials/ftp-history"
+        hx-vals='js:{q: document.getElementById("ftp-q") ? document.getElementById("ftp-q").value : "", page: {{ uploads.page - 1 }}}'
+        hx-target="#ftp-history" hx-swap="outerHTML"
+        class="h-8 px-3 rounded-control border border-hairline text-xs font-medium text-ink hover:bg-surface-hover disabled:text-subtle disabled:bg-canvas/50 disabled:cursor-not-allowed transition-colors cursor-pointer">Previous</button>
+      {% for p in range(1, uploads.pages + 1) %}
+        {% if p <= 2 or p > uploads.pages - 2 or (p >= uploads.page - 1 and p <= uploads.page + 1) %}
+        <button type="button"
+          hx-get="/partials/ftp-history"
+          hx-vals='js:{q: document.getElementById("ftp-q") ? document.getElementById("ftp-q").value : "", page: {{ p }}}'
+          hx-target="#ftp-history" hx-swap="outerHTML"
+          class="h-8 w-8 rounded-control text-xs font-semibold tabular-nums transition-colors cursor-pointer {{ 'bg-primary text-white' if p == uploads.page else 'border border-hairline text-ink hover:bg-surface-hover' }}">{{ p }}</button>
+        {% elif p == 3 and uploads.page > 4 %}
+        <span class="text-subtle px-0.5">…</span>
+        {% elif p == uploads.pages - 2 and uploads.page < uploads.pages - 3 %}
+        <span class="text-subtle px-0.5">…</span>
+        {% endif %}
+      {% endfor %}
+      <button type="button" {% if uploads.page >= uploads.pages %}disabled{% endif %}
+        hx-get="/partials/ftp-history"
+        hx-vals='js:{q: document.getElementById("ftp-q") ? document.getElementById("ftp-q").value : "", page: {{ uploads.page + 1 }}}'
+        hx-target="#ftp-history" hx-swap="outerHTML"
+        class="h-8 px-3 rounded-control border border-hairline text-xs font-medium text-ink hover:bg-surface-hover disabled:text-subtle disabled:bg-canvas/50 disabled:cursor-not-allowed transition-colors cursor-pointer">Next</button>
+    </div>
+  </div>
+  {% elif uploads.q %}
+  <div class="py-12 px-6 text-center">
+    <h3 class="text-sm font-semibold text-ink">Tidak ada riwayat cocok dengan '{{ uploads.q }}'</h3>
+    <p class="text-[13px] text-muted mt-1">Coba kata kunci lain, atau kosongkan kolom pencarian.</p>
   </div>
   {% else %}
   <div class="py-12 px-6 text-center">

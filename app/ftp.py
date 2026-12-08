@@ -104,7 +104,15 @@ def upload_file(ftp: ftplib.FTP, local_path: Path, rdir: str, filename: str):
             except ftplib.all_errors:
                 pass
             raise FtpError("ftp", f"Ukuran tidak cocok: server {remote_size} != lokal {size}")
-        ftp.rename(part, final)  # RNFR/RNTO
+        try:
+            ftp.rename(part, final)  # RNFR/RNTO (atomic overwrite di server POSIX)
+        except ftplib.error_perm:
+            # Server FTP yang menolak RNTO ke file eksisting: hapus target dulu lalu rename
+            try:
+                ftp.delete(final)
+            except ftplib.all_errors:
+                pass
+            ftp.rename(part, final)
     except FtpError:
         raise
     except Exception as exc:

@@ -52,16 +52,18 @@ captcha/OTP lolos otomatis — sisanya berjalan sendiri. Semua data tersimpan lo
 
 1. **Detail Job** → lihat preview transaksi → klik **Export Excel**.
 2. File langsung terunduh ke folder **Downloads** komputer Anda (Explorer terbuka menunjuk file itu).
-   Nama file: `{pos}_{label}_{dari}_{sampai}_{idjob}.xlsx`. Salinan juga tersimpan di folder export
-   aplikasi: `%APPDATA%\scraping-local-auto-desktop\data\exports`.
+   Nama file: `{pos}_{label}_{tanggal}.xlsx` (atau `{pos}_{label}_{dari}_{sampai}.xlsx` bila rentang >1 hari)
+   — sama persis dengan nama file di FTP. Bisa di-Export ulang kapan saja dari Detail Job selama data masih dalam masa retensi.
 3. **Kirim ke server otomatis (FTP)** — bila tim sudah memberi akses FTP:
    - Menu **FTP** (sidebar Konfigurasi) → isi host, port, username, password server → **Tes koneksi**
      → **Simpan**. Password tersimpan terenkripsi dan tidak pernah ditampilkan ulang.
    - Aktifkan **Kirim FTP** pada akun di menu **Akun Merchant** (semua job akun itu, termasuk job
      terjadwal, otomatis terkirim setelah selesai), **atau** centang **Kirim otomatis via FTP**
      saat membuat job di **Job Baru** (hanya job itu).
-   - File masuk ke folder `/{nama POS}/{username akun}/` di server dengan nama file yang sama
-     seperti Export Excel. Status terlihat di **Detail Job** (chip FTP) dan riwayat di menu **FTP**.
+   - File masuk ke folder `/{nama POS}/{username akun}/` di server dengan nama
+     `{pos}_{label}_{tanggal}.xlsx` (atau `{pos}_{label}_{dari}_{sampai}.xlsx` bila rentang >1 hari)
+     tanpa nomor job di belakangnya — unggahan baru pada tanggal sama otomatis menimpa (replace) file
+     lama agar selalu berisi data terbaru. Status terlihat di **Detail Job** (chip FTP) dan riwayat di menu **FTP**.
    - Belum terkirim? Tombol **Kirim FTP** / **Kirim ulang** di Detail Job mengirim manual kapan pun.
      Tidak ingin job tertentu terkirim? Klik **Jangan kirim** sebelum file terkirim.
    - Gangguan jaringan dicoba ulang otomatis (maks 5 kali, jeda makin panjang). Error `[auth]`
@@ -73,16 +75,19 @@ captcha/OTP lolos otomatis — sisanya berjalan sendiri. Semua data tersimpan lo
 Menu **Jadwal Otomatis** (sidebar Konfigurasi) → **toggle sekali klik** per akun, per POS, atau
 "Semua merchant"; interval menit (minimal 1, default 60) bisa diedit langsung di kolomnya;
 ada kolom pencarian bila akun banyak.
-Aplikasi menarik data **dengan rentang tanggal yang sama persis dengan job terakhir akun itu**
-(refresh data yang sama, tanpa geser tanggal; job pertama: kemarin–hari ini), dan **memakai cabang
-yang sama dengan job terakhir** (bila job terakhir hanya 1 cabang, jadwal juga hanya 1 cabang itu —
-bukan semua cabang). Ingin rentang lain? Jalankan **Job Baru** manual sekali — jadwal berikutnya
-mengikuti rentang job terbaru itu.
-Transaksi yang sama tidak disimpan dobel (dedup per akun).
+Aplikasi menarik data **otomatis untuk kemarin dan hari ini secara terpisah per 1 tanggal**
+(2 job berurutan = 2 file Excel terpisah per tanggal) dan **langsung mengaktifkan kirim FTP otomatis**
+selama server FTP sudah dikonfigurasi di menu FTP (untuk tanggal lain jalankan **Job Baru** manual —
+run manual tidak mengubah jadwal otomatis). Cabang yang ditarik jadwal mengikuti pilihan cabang per
+akun (bisa diubah kapan saja lewat tombol **Atur** di kolom Cabang pada halaman **Jadwal Otomatis**,
+tanpa terganggu oleh run manual). Untuk akun baru yang memiliki **lebih dari 1 cabang**, job pertama
+otomatis berhenti di status **Pilih Cabang** setelah mengambil daftar cabang — buka Detail Job, centang
+cabang yang diinginkan, lalu klik **Mulai tarik cabang terpilih**. (POS dengan 1 cabang langsung menarik
+transaksi.) Transaksi yang sama tidak disimpan dobel (dedup per akun).
 
 - **Hanya saat aplikasi terbuka.** Aplikasi tertutup = jadwal tidak berjalan; tidak ada backfill
   hari-hari terlewat. Bila interval sudah lewat saat aplikasi dibuka, job dijalankan sekali (catch-up).
-- Akun yang sedang punya job aktif dilewati sampai antrian kosong (tidak menumpuk).
+- Akun yang sedang punya job aktif atau masih menunggu **Pilih Cabang** dilewati sampai selesai/dipilih.
 - Bila job terakhir gagal `[auth]` (password salah), jadwal ditahan sampai Anda retry/manual —
   mencegah akun terkunci. Perbarui password lalu retry.
 - Job muncul di Dashboard seperti job manual (retry/export sama). Tombol **Job Baru** tetap untuk

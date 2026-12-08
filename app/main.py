@@ -3,13 +3,16 @@ Bind hanya 127.0.0.1 (S1). Status live via polling 2 detik; DB = sumber kebenara
 """
 import logging
 import shutil
+import tempfile
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
 import crawlers
 from . import crypto, db, demo_pos, export, ftp, plugins, security
@@ -44,7 +47,8 @@ templates.env.filters["local_dt"] = _local_dt
 templates.env.filters["redact"] = crypto.redact  # S2: error tampil tersanitasi
 
 JOB_LABEL = {"queued": "Antri", "running": "Berjalan", "waiting_user": "Menunggu User",
-             "done": "Selesai", "partial": "Parsial", "failed": "Gagal"}
+             "awaiting_branches": "Pilih Cabang", "done": "Selesai", "partial": "Parsial",
+             "failed": "Gagal"}
 BRANCH_LABEL = {"pending": "Antri", "running": "Berjalan", "waiting_user": "Menunggu User",
                 "done": "Selesai", "failed": "Gagal"}
 templates.env.globals["job_label"] = JOB_LABEL
@@ -99,7 +103,7 @@ async def lifespan(app: FastAPI):
         log.info("recovery E5: %d job aktif ditandai failed [interrupted]", n)
     p = db.purge_old_jobs()
     if p:
-        log.info("retensi E18: %d job >90 hari dihapus", p)
+        log.info("retensi E18: %d job >%d hari dihapus", p, db.RETENTION_DAYS)
     _seed_demo()
     plugins.load_all()  # POS import (data/plugins) aktif lagi tanpa update aplikasi
     await runner.start()
@@ -233,6 +237,16 @@ def job_dates(request: Request, account_id: int = 0):
                          "last_from": rng[0] if rng else None, "last_to": rng[1] if rng else None})
 
 
+def _parse_branch_pairs(raw_branches) -> list:
+    out = []
+    for raw in raw_branches:
+        if "|" in str(raw):
+            k, n = str(raw).split("|", 1)
+            if k.strip():
+                out.append((k.strip(), n.strip() or k.strip()))
+    return out
+
+
 @app.post("/jobs", response_class=HTMLResponse)
 async def create_job(request: Request):
     form = await request.form()
@@ -265,12 +279,10 @@ async def create_job(request: Request):
                       "auto_upload": "1" if auto_upload else ""}
         return render(request, "_job_form.html", status_code=422,
                       error=error, **_job_form_ctx(request, form=form_state))
-    branches = []
-    for raw in raw_branches:
-        if "|" in str(raw):
-            k, n = str(raw).split("|", 1)
-            if k.strip():
-                branches.append((k.strip(), n.strip() or k.strip()))
+    branches = _parse_branch_pairs(raw_branches)
+    if branches:
+        # Inisialisasi katalog jika akun belum punya; jika sudah ada, jangan timpa selected jadwal
+        db.save_account_branches(account_id, branches, default_selected=not db.list_account_branches(account_id))
     job_id = db.create_job(account_id, account["pos_code"], date_from, date_to, branches,
                            auto_upload=auto_upload)
     resp = PlainTextResponse("", status_code=200)
@@ -294,6 +306,7 @@ def _live_ctx(request: Request, job_id: int, preview_page: int = 1):
             "job_waiting": job["status"] == "waiting_user" and not waiting,
             "preview": db.preview_transactions(job_id, page=preview_page),
             "trx_total": db.count_transactions(job_id),
+            "account_branches": db.list_account_branches(job["account_id"]) if job["status"] == "awaiting_branches" else [],
             "active": job["status"] in ("queued", "running", "waiting_user"),
             "upload": db.get_upload(job_id),
             "ftp_configured": db.ftp_configured(),
@@ -309,6 +322,25 @@ def job_detail(request: Request, job_id: int):
 @app.get("/partials/jobs/{job_id}", response_class=HTMLResponse)
 def job_live_partial(request: Request, job_id: int, preview_page: int = 1):
     return render(request, "_job_live.html", **_live_ctx(request, job_id, preview_page))
+
+
+@app.post("/jobs/{job_id}/select-branches", response_class=HTMLResponse)
+async def select_job_branches(request: Request, job_id: int):
+    job = db.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Job tidak ditemukan")
+    form = await request.form()
+    branches = _parse_branch_pairs(form.getlist("branches"))
+    save_default = form.get("save_default") == "1"
+    headers = {}
+    if not branches:
+        hx_trigger(headers, {"toast": {"msg": "Pilih minimal satu cabang untuk ditarik", "kind": "error"}})
+        return render(request, "_job_live.html", status_code=422, headers=headers, **_live_ctx(request, job_id))
+    if not db.confirm_job_branches(job_id, branches, save_default=save_default):
+        hx_trigger(headers, {"toast": {"msg": "Job tidak sedang menunggu pilihan cabang", "kind": "error"}})
+        return render(request, "_job_live.html", status_code=422, headers=headers, **_live_ctx(request, job_id))
+    hx_trigger(headers, {"toast": {"msg": f"{len(branches)} cabang dipilih — job masuk antrian", "kind": "success"}})
+    return render(request, "_job_live.html", headers=headers, **_live_ctx(request, job_id))
 
 
 @app.post("/jobs/{job_id}/resume")
@@ -379,9 +411,18 @@ def export_excel(request: Request, job_id: int):
     branches = db.get_branches(job_id)
     if not any(b["status"] == "done" for b in branches):
         raise HTTPException(409, "Export aktif setelah minimal satu cabang selesai (E12)")
-    path = export.export_job(job_id)
-    return FileResponse(path, filename=path.name,
-                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    td = tempfile.mkdtemp(prefix="sla-dl-")
+    fname = export.ftp_filename(job)
+    try:
+        path = export.export_job(job_id, dest=Path(td) / fname)
+    except Exception:
+        shutil.rmtree(td, ignore_errors=True)
+        raise
+    return FileResponse(
+        path, filename=fname,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        background=BackgroundTask(shutil.rmtree, td, True),
+    )
 
 
 @app.get("/jobs/{job_id}/errors.txt", response_class=PlainTextResponse)
@@ -417,9 +458,21 @@ def delete_job(request: Request, job_id: int):
 
 # ================= Akun Merchant =================
 
+def _accounts_params(params):
+    q = str(params.get("q", "") or "")
+    pos = str(params.get("pos", "") or "")
+    try:
+        page = int(params.get("page", "1") or 1)
+    except ValueError:
+        page = 1
+    return q, pos, page
+
+
 @app.get("/accounts", response_class=HTMLResponse)
 def accounts_page(request: Request):
-    return render(request, "accounts.html", accounts=db.list_accounts(),
+    q, pos, page = _accounts_params(request.query_params)
+    return render(request, "accounts.html",
+                  accounts=db.list_accounts_page(q=q, pos=pos, page=page),
                   active_page="accounts")
 
 
@@ -440,7 +493,9 @@ def schedules_page(request: Request):
 
 @app.get("/partials/accounts", response_class=HTMLResponse)
 def accounts_partial(request: Request):
-    return render(request, "_accounts_table.html", accounts=db.list_accounts())
+    q, pos, page = _accounts_params(request.query_params)
+    return render(request, "_accounts_table.html",
+                  accounts=db.list_accounts_page(q=q, pos=pos, page=page))
 
 
 @app.get("/partials/schedules", response_class=HTMLResponse)
@@ -484,10 +539,36 @@ async def save_schedule(request: Request, account_id: int):
         hx_trigger(headers, {"toast": {"msg": "Interval minimal 1 menit", "kind": "error"}})
         return PlainTextResponse("", status_code=422, headers=headers)
     db.upsert_schedule(account_id, enabled, interval)
-    hx_trigger(headers, {"toast": {"msg": f"Jadwal {'diaktifkan' if enabled else 'dinonaktifkan'} — tiap {interval} menit, rentang sama dengan job terakhir",
+    hx_trigger(headers, {"toast": {"msg": f"Jadwal {'diaktifkan' if enabled else 'dinonaktifkan'} — tiap {interval} menit, per tanggal (kemarin & hari ini) + auto FTP",
                                    "kind": "success"}, "refreshSchedules": True})
     return render(request, "_schedules.html", schedules=db.list_schedules(),
                   open_pos=open_pos or account["pos_code"], q="", headers=headers)
+
+
+@app.get("/accounts/{account_id}/schedule-branches", response_class=HTMLResponse)
+def schedule_branches_modal(request: Request, account_id: int):
+    account = db.get_account(account_id)
+    if account is None:
+        raise HTTPException(404)
+    return render(request, "_schedule_branches_modal.html", account=account,
+                  branches=db.list_account_branches(account_id))
+
+
+@app.post("/accounts/{account_id}/schedule-branches")
+async def save_schedule_branches(request: Request, account_id: int):
+    account = db.get_account(account_id)
+    if account is None:
+        raise HTTPException(404)
+    form = await request.form()
+    keys = [str(k).strip() for k in form.getlist("branches") if str(k).strip()]
+    headers = {}
+    if not keys:
+        hx_trigger(headers, {"toast": {"msg": "Pilih minimal satu cabang untuk jadwal otomatis", "kind": "error"}})
+        return PlainTextResponse("", status_code=422, headers=headers)
+    n = db.set_selected_branches(account_id, keys)
+    hx_trigger(headers, {"toast": {"msg": f"Cabang jadwal {account['label']} disimpan ({n} cabang)",
+                                   "kind": "success"}, "closeModal": True, "refreshSchedules": True})
+    return PlainTextResponse("", status_code=200, headers=headers)
 
 
 @app.get("/accounts/modal", response_class=HTMLResponse)
@@ -565,14 +646,14 @@ UPLOAD_LABEL = {"pending": "Antri", "uploading": "Mengirim", "done": "Terkirim",
 templates.env.globals["upload_label"] = UPLOAD_LABEL
 
 
-def _ftp_ctx(**kw):
+def _ftp_ctx(q: str = "", page: int = 1, **kw):
     settings = db.get_ftp_settings()
     base = {"ftp_host": settings["host"] if settings else FTP_DEFAULT_HOST,
             "ftp_port": settings["port"] if settings else FTP_DEFAULT_PORT,
             "ftp_username": settings["username"] if settings else FTP_DEFAULT_USER,
             "ftp_has_password": bool(settings and settings["password_enc"]),
             "ftp_configured": db.ftp_configured(),
-            "uploads": db.list_uploads(),
+            "uploads": db.list_uploads(q=q, page=page),
             "active_page": "ftp"}
     base.update(kw)
     return base
@@ -580,7 +661,12 @@ def _ftp_ctx(**kw):
 
 @app.get("/ftp", response_class=HTMLResponse)
 def ftp_page(request: Request):
-    return render(request, "ftp.html", **_ftp_ctx())
+    q = request.query_params.get("q", "")
+    try:
+        page = int(request.query_params.get("page", "1") or 1)
+    except ValueError:
+        page = 1
+    return render(request, "ftp.html", **_ftp_ctx(q=q, page=page))
 
 
 def _ftp_form_values(form):
@@ -644,7 +730,12 @@ async def test_ftp(request: Request):
 
 @app.get("/partials/ftp-history", response_class=HTMLResponse)
 def ftp_history_partial(request: Request):
-    return render(request, "_ftp_history.html", uploads=db.list_uploads())
+    q = request.query_params.get("q", "")
+    try:
+        page = int(request.query_params.get("page", "1") or 1)
+    except ValueError:
+        page = 1
+    return render(request, "_ftp_history.html", uploads=db.list_uploads(q=q, page=page))
 
 
 @app.post("/accounts/{account_id}/ftp-auto", response_class=HTMLResponse)
@@ -654,12 +745,13 @@ async def toggle_account_ftp_auto(request: Request, account_id: int):
         raise HTTPException(404)
     form = await request.form()
     enabled = form.get("enabled") == "1"
+    q, pos, page = _accounts_params(form)
     db.set_account_ftp_auto(account_id, enabled)
     headers = {}
     hx_trigger(headers, {"toast": {"msg": f"Kirim otomatis {'diaktifkan' if enabled else 'dinonaktifkan'} "
-                                          f"untuk {account['label']}", "kind": "success"},
-                         "refreshAccounts": True})
-    return render(request, "_accounts_table.html", accounts=db.list_accounts(), headers=headers)
+                                          f"untuk {account['label']}", "kind": "success"}})
+    return render(request, "_accounts_table.html",
+                  accounts=db.list_accounts_page(q=q, pos=pos, page=page), headers=headers)
 
 
 @app.post("/jobs/{job_id}/upload", response_class=HTMLResponse)

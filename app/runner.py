@@ -130,6 +130,12 @@ def run_job(job_id: int, runner: Runner) -> None:
                 if not fetched:
                     _fail_remaining(job_id, "ui_changed", "POS mengembalikan daftar cabang kosong")
                     return
+                if len(fetched) > 1:
+                    db.save_account_branches(account["id"], fetched, default_selected=False)
+                    db.set_job_status(job_id, "awaiting_branches")
+                    log.info("job %s menemukan %d cabang — menunggu pilihan user", job_id, len(fetched))
+                    return
+                db.save_account_branches(account["id"], fetched, default_selected=True)
                 db.insert_branches(job_id, fetched)
                 branches = db.get_branches(job_id)
             for br in branches:
@@ -147,6 +153,10 @@ def run_job(job_id: int, runner: Runner) -> None:
         log.exception("job %s error tak terduga", job_id)
         _fail_remaining(job_id, "unknown", crypto.redact_exc(exc))
     finally:
+        cur_job = db.get_job(job_id)
+        if cur_job is not None and cur_job["status"] == "awaiting_branches":
+            log.info("job %s selesai discovery: awaiting_branches", job_id)
+            return
         status = db.refresh_job_status(job_id)
         if status in ("running", "waiting_user"):
             # jaring pengaman: eksekusi berakhir tapi cabang masih aktif -> jangan zombie
@@ -158,7 +168,12 @@ def run_job(job_id: int, runner: Runner) -> None:
             db.refresh_job_status(job_id)
         if db.get_job(job_id)["status"] in db.JOB_ACTIVE and not db.get_branches(job_id):
             db.set_job_status(job_id, "failed")  # gagal sebelum cabang ada: jangan zombie
-        log.info("job %s selesai: %s", job_id, db.get_job(job_id)["status"])
+        final_status = db.get_job(job_id)["status"]
+        if final_status == "done":
+            pruned = db.prune_superseded_jobs(job_id)
+            if pruned:
+                log.info("job %s menggantikan %d job lama pada rentang sama", job_id, pruned)
+        log.info("job %s selesai: %s", job_id, final_status)
 
 
 def _run_branch(crawler, ctx, job, br, username, password):

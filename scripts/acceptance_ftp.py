@@ -245,10 +245,12 @@ def main():
             remote_paths.append(rp)
             remote_dirs += ["/demo/operator", "/demo"]
             local = export.export_filename(db.get_job(jid))
+            remote_name = export.ftp_filename(db.get_job(jid))
             check("folder sesuai pos + username tersanitasi",
-                  rp.startswith("/demo/operator/") and rp.endswith(local), rp)
-            check("SIZE remote == byte lokal", remote_size(rp) == u["size_bytes"] and
-                  u["size_bytes"] == (DATA / "exports" / local).stat().st_size)
+                  rp.startswith("/demo/operator/") and rp.endswith(remote_name), rp)
+            check("SIZE remote cocok & tidak menumpuk file di data/exports",
+                  remote_size(rp) == u["size_bytes"] and u["size_bytes"] > 0 and
+                  not (DATA / "exports" / local).exists())
 
         # B: jangan kirim sebelum tick sempat mengangkut -> tidak ada upload
         jid2 = new_job(cl, aid)

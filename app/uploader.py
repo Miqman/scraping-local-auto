@@ -7,8 +7,10 @@ terminal sampai kirim ulang manual. Error selalu di-redact (crypto.redact).
 """
 import asyncio
 import logging
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from . import crypto, db, export, ftp
 
@@ -82,13 +84,15 @@ class Uploader:
         attempts = (row["attempts"] if row else 0) + 1  # termasuk kegagalan ini
         conn = None
         try:
-            path = export.export_job(job_id)
             s = db.get_ftp_settings()
             password = crypto.decrypt(s["password_enc"])
-            conn = ftp.connect(s["host"], s["port"], s["username"], password)
-            remote_path, size = ftp.upload_file(
-                conn, path, ftp.remote_dir(job["pos_code"], job["account_username"]),
-                export.export_filename(job))
+            remote_name = export.ftp_filename(job)
+            with tempfile.TemporaryDirectory(prefix="sla-ftp-") as td:
+                path = export.export_job(job_id, dest=Path(td) / remote_name)
+                conn = ftp.connect(s["host"], s["port"], s["username"], password)
+                remote_path, size = ftp.upload_file(
+                    conn, path, ftp.remote_dir(job["pos_code"], job["account_username"]),
+                    remote_name)
             db.finish_upload(job_id, ok=True, remote_path=remote_path, size_bytes=size)
             log.info("upload job %s selesai -> %s (%s bytes)", job_id, remote_path, size)
         except ftp.FtpError as exc:

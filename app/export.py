@@ -5,6 +5,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 import xlsxwriter
 
@@ -25,15 +26,22 @@ def export_filename(job) -> str:
             f"{job['date_from']}_{job['date_to']}_{job['id']}.xlsx")
 
 
+def ftp_filename(job) -> str:
+    """Nama file di FTP tanpa _{id} agar tanggal sama menimpa file lama dengan data terbaru."""
+    span = (job["date_from"] if job["date_from"] == job["date_to"]
+            else f"{job['date_from']}_{job['date_to']}")
+    return f"{_safe(job['pos_code'])}_{_safe(job['account_label'])}_{span}.xlsx"
+
+
 def _money_cols(keys: list) -> set:
     return {k for k in keys if any(h in k.lower() for h in MONEY_HINTS)}
 
 
-def export_job(job_id: int) -> Path:
+def export_job(job_id: int, dest: Optional[Path] = None) -> Path:
     job = db.get_job(job_id)
     if job is None:
         raise FileNotFoundError(job_id)
-    path = exports_dir() / export_filename(job)
+    path = dest if dest is not None else (exports_dir() / export_filename(job))
 
     # Pass 1: union key raw_json (streaming, tanpa menahan baris di RAM)
     extra_keys = []

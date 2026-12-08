@@ -29,6 +29,23 @@
 </div>
 {% endif %}
 
+{% if stats.awaiting_branches > 0 %}
+<div class="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-card border border-warning/30 bg-warning-bg px-4 py-3">
+  <div class="flex items-start gap-3 flex-1">
+    <i data-lucide="list-checks" class="w-4 h-4 text-warning mt-0.5 shrink-0"></i>
+    <div class="text-[13px] text-ink leading-relaxed">
+      <span class="font-semibold text-warning">{{ stats.awaiting_branches }} job menunggu pemilihan cabang.</span>
+      Daftar cabang sudah diambil — buka Detail Job untuk mencentang cabang yang akan ditarik.
+    </div>
+  </div>
+  <button type="button" class="status-filter-btn btn-secondary h-8 px-3 text-xs shrink-0"
+    hx-get="/partials/jobs" hx-vals='{"status": "awaiting_branches"}'
+    hx-include="#job-filters" hx-target="#jobs-table" hx-swap="outerHTML">
+    Tampilkan
+  </button>
+</div>
+{% endif %}
+
 {% include "_stats.html" %}
 
 <!-- Toolbar filter (server-side via htmx; state polling ikut membaca input ini) -->

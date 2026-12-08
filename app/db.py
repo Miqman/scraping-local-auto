@@ -60,6 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_trx_branch ON transactions(job_branch_id);
 
 JOB_ACTIVE = ("queued", "running", "waiting_user")
 BRANCH_ACTIVE = ("pending", "running", "waiting_user")
+RETENTION_DAYS = 7
 
 
 def now() -> str:
@@ -153,6 +154,7 @@ def init() -> None:
                   "remote_path TEXT, size_bytes INTEGER,"
                   "attempts INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT,"
                   "error TEXT, uploaded_at TEXT, updated_at TEXT NOT NULL)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_uploads_updated ON job_uploads(updated_at DESC)")
         # Migrasi idempoten: flag kirim otomatis per akun + override per job (opt-in)
         acols = [r["name"] for r in c.execute("PRAGMA table_info(accounts)")]
         if "ftp_auto" not in acols:
@@ -160,6 +162,30 @@ def init() -> None:
         jcols = [r["name"] for r in c.execute("PRAGMA table_info(jobs)")]
         if "auto_upload" not in jcols:
             c.execute("ALTER TABLE jobs ADD COLUMN auto_upload INTEGER NOT NULL DEFAULT 0")
+        # Katalog cabang per akun + pilihan cabang default untuk jadwal otomatis & Job Baru
+        c.execute("CREATE TABLE IF NOT EXISTS account_branches ("
+                  "account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
+                  "branch_key TEXT NOT NULL, branch_name TEXT NOT NULL,"
+                  "selected INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,"
+                  "PRIMARY KEY (account_id, branch_key))")
+        av = c.execute("PRAGMA auto_vacuum").fetchone()[0]
+    if av != 2:  # 2 = INCREMENTAL; konversi satu kali agar DELETE bisa menyusutkan file DB
+        _vacuum_step(full=True)
+
+
+def _vacuum_step(full: bool = False) -> None:
+    """Klaim ulang halaman kosong SQLite di disk (dijalankan di luar transaksi)."""
+    with _write_lock:
+        c = sqlite3.connect(db_path(), timeout=30, isolation_level=None)
+        try:
+            if full:
+                c.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                c.execute("VACUUM")
+            else:
+                c.execute("PRAGMA incremental_vacuum(200)")
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            c.close()
 
 
 def recover_interrupted() -> int:
@@ -181,14 +207,54 @@ def recover_interrupted() -> int:
         return len(jobs)
 
 
-def purge_old_jobs(days: int = 90) -> int:
-    """E18: retensi 90 hari, cascade. Akun tidak pernah dihapus otomatis."""
+def purge_old_jobs(days: int = RETENTION_DAYS) -> int:
+    """E18: retensi 7 hari, cascade ke cabang/transaksi/upload. Akun tidak pernah dihapus otomatis."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
     with conn() as c:
-        cur = c.execute("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
-        return cur.rowcount
+        cur = c.execute(
+            "DELETE FROM jobs WHERE created_at < ? "
+            "AND status NOT IN ('queued','running','waiting_user','awaiting_branches')",
+            (cutoff,),
+        )
+        deleted = cur.rowcount
+    if deleted:
+        _vacuum_step(full=False)
+    return deleted
+
+
+def prune_superseded_jobs(job_id: int) -> int:
+    """Hapus job lama (done/partial/failed) pada (akun, date_from, date_to) yang sama bila seluruh
+    cabangnya tercakup oleh job_id yang baru selesai done (hindari duplikasi riwayat & bengkak DB)."""
+    with _write_lock, conn() as c:
+        j = c.execute(
+            "SELECT account_id, date_from, date_to, status FROM jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        if j is None or j["status"] != "done":
+            return 0
+        new_keys = {r["branch_key"] for r in c.execute(
+            "SELECT branch_key FROM job_branches WHERE job_id=? AND status='done'", (job_id,)
+        ).fetchall()}
+        if not new_keys:
+            return 0
+        older = c.execute(
+            "SELECT id FROM jobs WHERE account_id=? AND date_from=? AND date_to=? AND id<? "
+            "AND status IN ('done','partial','failed') "
+            "AND NOT EXISTS (SELECT 1 FROM job_uploads u WHERE u.job_id=jobs.id AND u.status='uploading')",
+            (j["account_id"], j["date_from"], j["date_to"], job_id),
+        ).fetchall()
+        removed = 0
+        for o in older:
+            old_keys = {r["branch_key"] for r in c.execute(
+                "SELECT branch_key FROM job_branches WHERE job_id=?", (o["id"],)
+            ).fetchall()}
+            if old_keys <= new_keys:
+                c.execute("DELETE FROM jobs WHERE id=?", (o["id"],))
+                removed += 1
+    if removed:
+        _vacuum_step(full=False)
+    return removed
 
 
 # ---------- accounts ----------
@@ -227,6 +293,38 @@ def get_account(account_id: int) -> Optional[sqlite3.Row]:
 def list_accounts() -> list:
     with conn() as c:
         return c.execute("SELECT * FROM accounts ORDER BY pos_code, label").fetchall()
+
+
+def list_accounts_page(q: str = "", pos: str = "", page: int = 1, page_size: int = 15) -> dict:
+    """Daftar akun merchant dengan filter POS, pencarian, status jadwal, dan paginasi."""
+    q = (q or "").strip()
+    pos = (pos or "").strip()
+    where, vals = [], []
+    if pos:
+        where.append("a.pos_code = ?")
+        vals.append(pos)
+    if q:
+        where.append("(a.label LIKE ? OR a.username LIKE ? OR a.pos_code LIKE ?)")
+        vals += [f"%{q}%"] * 3
+    w = ("WHERE " + " AND ".join(where)) if where else ""
+    with conn() as c:
+        pos_counts = {
+            r["pos_code"]: r["n"]
+            for r in c.execute("SELECT pos_code, COUNT(*) n FROM accounts GROUP BY pos_code ORDER BY pos_code").fetchall()
+        }
+        all_total = sum(pos_counts.values())
+        total = c.execute(f"SELECT COUNT(*) n FROM accounts a {w}", vals).fetchone()["n"]
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        rows = c.execute(
+            f"SELECT a.*, COALESCE(s.enabled, 0) AS schedule_enabled,"
+            f" COALESCE(s.interval_minutes, 60) AS interval_minutes "
+            f"FROM accounts a LEFT JOIN schedules s ON s.account_id = a.id {w} "
+            f"ORDER BY a.pos_code, a.label LIMIT ? OFFSET ?",
+            vals + [page_size, (page - 1) * page_size],
+        ).fetchall()
+    return {"rows": rows, "total": total, "all_total": all_total, "pos_counts": pos_counts,
+            "page": page, "pages": pages, "page_size": page_size, "q": q, "pos": pos}
 
 
 def account_has_jobs(account_id: int) -> bool:
@@ -387,7 +485,7 @@ def job_stats(latest: bool = True) -> dict:
              if latest else "")
     with conn() as c:
         rows = c.execute(f"SELECT status, COUNT(*) n FROM jobs {scope} GROUP BY status").fetchall()
-    stats = {s: 0 for s in ("queued", "running", "waiting_user", "done", "partial", "failed")}
+    stats = {s: 0 for s in ("queued", "running", "waiting_user", "awaiting_branches", "done", "partial", "failed")}
     for r in rows:
         stats[r["status"]] = r["n"]
     return stats
@@ -542,11 +640,105 @@ def iter_transaction_batches(job_id: int, batch_size: int = 500):
             return
 
 
-def known_branches(account_id: int) -> list:
-    """Cabang dari job sebelumnya -> kandidat checkbox di Job Baru."""
+def save_account_branches(account_id: int, branches: list, default_selected: bool = False) -> None:
+    """Simpan/perbarui katalog cabang akun; pertahankan pilihan selected yang sudah ada."""
+    ts = now()
+    sel = int(default_selected)
+    with conn() as c:
+        for key, name in branches:
+            c.execute(
+                "INSERT INTO account_branches(account_id,branch_key,branch_name,selected,updated_at) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(account_id,branch_key) DO UPDATE SET "
+                "branch_name=excluded.branch_name, "
+                "selected=CASE WHEN ? THEN 1 ELSE account_branches.selected END, "
+                "updated_at=excluded.updated_at",
+                (account_id, key, name, sel, ts, sel),
+            )
+
+
+def set_selected_branches(account_id: int, keys: list) -> int:
+    """Kunci pilihan cabang default jadwal untuk akun ini."""
+    ts = now()
+    uniq = [k for k in dict.fromkeys(keys) if k]
+    with conn() as c:
+        c.execute("UPDATE account_branches SET selected=0, updated_at=? WHERE account_id=?", (ts, account_id))
+        if uniq:
+            ph = ",".join("?" for _ in uniq)
+            c.execute(
+                f"UPDATE account_branches SET selected=1, updated_at=? "
+                f"WHERE account_id=? AND branch_key IN ({ph})",
+                [ts, account_id] + uniq,
+            )
+        return c.execute(
+            "SELECT COUNT(*) n FROM account_branches WHERE account_id=? AND selected=1", (account_id,)
+        ).fetchone()["n"]
+
+
+def list_account_branches(account_id: int) -> list:
     with conn() as c:
         return c.execute(
-            "SELECT b.branch_key, b.branch_name FROM job_branches b "
+            "SELECT branch_key, branch_name, selected FROM account_branches "
+            "WHERE account_id=? ORDER BY branch_name, branch_key",
+            (account_id,),
+        ).fetchall()
+
+
+def selected_branches(account_id: int) -> list:
+    with conn() as c:
+        return [(r["branch_key"], r["branch_name"]) for r in c.execute(
+            "SELECT branch_key, branch_name FROM account_branches "
+            "WHERE account_id=? AND selected=1 ORDER BY branch_name, branch_key",
+            (account_id,),
+        ).fetchall()]
+
+
+def awaiting_branches_job_id(account_id: int) -> Optional[int]:
+    with conn() as c:
+        r = c.execute(
+            "SELECT id FROM jobs WHERE account_id=? AND status='awaiting_branches' "
+            "ORDER BY id DESC LIMIT 1",
+            (account_id,),
+        ).fetchone()
+    return r["id"] if r else None
+
+
+def confirm_job_branches(job_id: int, branches: list, save_default: bool = True) -> bool:
+    """Konfirmasi cabang pada job awaiting_branches -> masukkan ke job_branches & antrikan."""
+    if not branches:
+        return False
+    ts = now()
+    with conn() as c:
+        j = c.execute("SELECT account_id, status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if j is None or j["status"] != "awaiting_branches":
+            return False
+        for key, name in branches:
+            c.execute(
+                "INSERT INTO job_branches(job_id,branch_key,branch_name,status,updated_at) "
+                "VALUES(?,?,?,'pending',?)",
+                (job_id, key, name, ts),
+            )
+        if save_default:
+            aid = j["account_id"]
+            c.execute("UPDATE account_branches SET selected=0, updated_at=? WHERE account_id=?", (ts, aid))
+            for key, name in branches:
+                c.execute(
+                    "INSERT INTO account_branches(account_id,branch_key,branch_name,selected,updated_at) "
+                    "VALUES(?,?,?,1,?) ON CONFLICT(account_id,branch_key) DO UPDATE SET "
+                    "branch_name=excluded.branch_name, selected=1, updated_at=excluded.updated_at",
+                    (aid, key, name, ts),
+                )
+        c.execute("UPDATE jobs SET status='queued', finished_at=NULL WHERE id=?", (job_id,))
+        return True
+
+
+def known_branches(account_id: int) -> list:
+    """Kandidat checkbox di Job Baru: katalog account_branches, fallback job_branches lama."""
+    rows = list_account_branches(account_id)
+    if rows:
+        return rows
+    with conn() as c:
+        return c.execute(
+            "SELECT b.branch_key, b.branch_name, 1 AS selected FROM job_branches b "
             "JOIN jobs j ON j.id=b.job_id WHERE j.account_id=? "
             "GROUP BY b.branch_key ORDER BY MAX(b.id) DESC",
             (account_id,),
@@ -585,7 +777,11 @@ def list_schedules() -> list:
         return c.execute(
             "SELECT a.id AS account_id, a.label, a.pos_code, a.username, a.ftp_auto,"
             " COALESCE(s.enabled, 0) AS enabled, COALESCE(s.interval_minutes, 60) AS interval_minutes,"
-            " s.last_run_at"
+            " s.last_run_at,"
+            " (SELECT COUNT(*) FROM account_branches ab WHERE ab.account_id = a.id) AS branch_total,"
+            " (SELECT COUNT(*) FROM account_branches ab WHERE ab.account_id = a.id AND ab.selected = 1) AS branch_selected,"
+            " (SELECT j.id FROM jobs j WHERE j.account_id = a.id AND j.status = 'awaiting_branches'"
+            "  ORDER BY j.id DESC LIMIT 1) AS awaiting_job_id"
             " FROM accounts a LEFT JOIN schedules s ON s.account_id = a.id"
             " ORDER BY a.pos_code, a.label").fetchall()
 
@@ -646,7 +842,7 @@ def last_job_auth_failed(account_id: int) -> bool:
 
 
 def last_job_range(account_id: int):
-    """Rentang (date_from, date_to) job terbaru akun — scheduler menyambung dari sini.
+    """Rentang (date_from, date_to) job terbaru akun — dipakai form Job Baru manual.
     None bila akun belum punya job."""
     with conn() as c:
         j = c.execute("SELECT date_from, date_to FROM jobs WHERE account_id=? "
@@ -778,11 +974,28 @@ def reset_uploading() -> int:
         return cur.rowcount
 
 
-def list_uploads(limit: int = 50) -> list:
+def list_uploads(q: str = "", page: int = 1, page_size: int = 15) -> dict:
+    """Riwayat upload FTP dengan pencarian & paginasi server-side."""
+    q = (q or "").strip()
+    where, vals = [], []
+    if q:
+        where.append(
+            "(a.label LIKE ? OR a.username LIKE ? OR j.pos_code LIKE ? "
+            "OR COALESCE(u.remote_path, '') LIKE ? OR u.status LIKE ? "
+            "OR j.date_from LIKE ? OR j.date_to LIKE ? OR CAST(u.job_id AS TEXT) LIKE ?)"
+        )
+        vals += [f"%{q}%"] * 8
+    w = ("WHERE " + " AND ".join(where)) if where else ""
+    base_from = "FROM job_uploads u JOIN jobs j ON j.id=u.job_id JOIN accounts a ON a.id=j.account_id"
     with conn() as c:
-        return c.execute(
-            "SELECT u.*, j.pos_code, j.date_from, j.date_to, j.status AS job_status,"
-            " a.label AS account_label, a.username AS account_username"
-            " FROM job_uploads u JOIN jobs j ON j.id=u.job_id"
-            " JOIN accounts a ON a.id=j.account_id"
-            " ORDER BY u.updated_at DESC LIMIT ?", (limit,)).fetchall()
+        total = c.execute(f"SELECT COUNT(*) n {base_from} {w}", vals).fetchone()["n"]
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        rows = c.execute(
+            f"SELECT u.*, j.pos_code, j.date_from, j.date_to, j.status AS job_status,"
+            f" a.label AS account_label, a.username AS account_username "
+            f"{base_from} {w} ORDER BY u.updated_at DESC, u.job_id DESC LIMIT ? OFFSET ?",
+            vals + [page_size, (page - 1) * page_size],
+        ).fetchall()
+    return {"rows": rows, "total": total, "page": page, "pages": pages,
+            "page_size": page_size, "q": q}

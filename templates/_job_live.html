@@ -99,6 +99,54 @@
   </div>
   {% endif %}
 
+  <!-- Banner PILIH CABANG (discovery >1 cabang) -->
+  {% if job.status == 'awaiting_branches' %}
+  <section class="card border-warning/40 overflow-hidden">
+    <div class="px-5 py-4 bg-warning-bg/70 border-b border-warning/20 flex items-start gap-3">
+      <span class="w-9 h-9 rounded-full bg-warning/15 text-warning flex items-center justify-center shrink-0">
+        <i data-lucide="list-checks" class="w-4.5 h-4.5"></i>
+      </span>
+      <div>
+        <div class="text-[14px] font-bold text-warning tracking-tight">PILIH CABANG</div>
+        <p class="text-[13px] text-ink leading-relaxed mt-0.5">
+          Ditemukan <span class="font-semibold">{{ account_branches | length }} cabang</span> pada akun ini.
+          Centang cabang yang ingin ditarik agar tidak menarik semua cabang sekaligus, lalu klik
+          <span class="font-semibold">Mulai tarik cabang terpilih</span>.
+        </p>
+      </div>
+    </div>
+    <form id="select-branches-form" hx-post="/jobs/{{ job.id }}/select-branches"
+      hx-target="#job-live" hx-swap="outerHTML" class="p-5 space-y-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="toggleAllBranches(true, '#select-branches-form input[name=branches]')"
+          class="text-[12px] text-primary hover:underline cursor-pointer">Pilih semua</button>
+        <button type="button" onclick="toggleAllBranches(false, '#select-branches-form input[name=branches]')"
+          class="text-[12px] text-primary hover:underline cursor-pointer">Kosongkan</button>
+      </div>
+      <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+        {% for b in account_branches %}
+        <label class="flex items-center gap-3 px-3 py-2.5 rounded-control border border-hairline cursor-pointer transition-colors has-[:checked]:bg-primary-subtle has-[:checked]:border-primary/30 hover:bg-surface-hover">
+          <input type="checkbox" name="branches" value="{{ b.branch_key }}|{{ b.branch_name }}"
+            {% if b.selected %}checked{% endif %} class="w-4 h-4 rounded accent-primary cursor-pointer">
+          <span class="font-mono text-[12px] text-muted">{{ b.branch_key }}</span>
+          <span class="text-[13px] font-medium text-ink">{{ b.branch_name }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-hairline">
+        <label class="flex items-center gap-2 cursor-pointer text-[13px] text-muted">
+          <input type="checkbox" name="save_default" value="1" checked class="w-4 h-4 rounded accent-primary cursor-pointer">
+          Simpan sebagai cabang default jadwal otomatis &amp; Job Baru
+        </label>
+        <button type="submit" class="btn-primary shrink-0 px-5">
+          <i data-lucide="play" class="w-4 h-4"></i> Mulai tarik cabang terpilih
+        </button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
   <!-- Banner MENUNGGU USER (W2) -->
   {% if job_waiting or waiting_branches %}
   <div class="rounded-card border border-warning/40 bg-warning-bg px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-4">
@@ -183,7 +231,11 @@
           {% if not branches %}
           <tr><td colspan="6" class="py-10 text-center text-[13px] text-muted">
             <i data-lucide="git-branch" class="w-5 h-5 mx-auto mb-2 text-subtle"></i>
+            {% if job.status == 'awaiting_branches' %}
+            Menunggu Anda memilih cabang di atas sebelum penarikan transaksi dimulai.
+            {% else %}
             Cabang belum dibuat — di-fetch otomatis setelah login pertama, atau dari pilihan di Job Baru.
+            {% endif %}
           </td></tr>
           {% endif %}
         </tbody>

@@ -5,9 +5,9 @@
     <div class="overline mb-1">Otomasi · Per Akun</div>
     <h2 class="text-[16px] font-semibold text-ink">Jadwal otomatis</h2>
     <p class="mt-1 text-[13px] text-muted leading-relaxed max-w-2xl">
-      Toggle sekali klik per akun, per POS, atau semua merchant; interval menit (minimal 1) bisa diedit inline — rentang <span class="font-medium text-ink">sama persis dengan job terakhir akun</span> (refresh data yang sama, tanpa geser tanggal; job pertama: kemarin → hari ini),
-      hanya berjalan saat aplikasi terbuka, tanpa backfill; bila terlewat, dijalankan sekali saat aplikasi dibuka (catch-up).
-      Job muncul di Dashboard seperti job manual (retry/export sama).
+      Toggle sekali klik per akun, per POS, atau semua merchant; interval menit (minimal 1) bisa diedit inline — otomatis menarik <span class="font-medium text-ink">kemarin &amp; hari ini terpisah per 1 tanggal</span> (1 file per hari) dan <span class="font-medium text-ink">otomatis kirim ke FTP</span> bila FTP terkonfigurasi (untuk tanggal lain gunakan Job Baru manual).
+      Hanya berjalan saat aplikasi terbuka, tanpa backfill; bila terlewat, dijalankan sekali saat aplikasi dibuka (catch-up).
+      Cabang jadwal bisa diatur terpisah per akun tanpa terganggu run manual.
     </p>
   </div>
   <div class="px-5 py-3 border-b border-hairline flex flex-wrap items-center gap-3">
@@ -58,6 +58,7 @@
             <tr class="border-b border-hairline bg-canvas/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">
               <th class="py-3 pl-5 pr-4">Akun</th>
               <th class="py-3 pl-4 pr-4">Jadwal</th>
+              <th class="py-3 pl-4 pr-4">Cabang</th>
               <th class="py-3 pl-4 pr-5">Terakhir</th>
             </tr>
           </thead>
@@ -85,6 +86,26 @@
                   <span class="text-[11px] text-subtle">menit</span>
                 </div>
               </td>
+              <td class="py-3.5 pl-4 pr-4 align-middle whitespace-nowrap">
+                {% if s.awaiting_job_id %}
+                <a href="/jobs/{{ s.awaiting_job_id }}" class="inline-flex items-center gap-1 text-[12px] font-semibold text-warning hover:underline">
+                  <i data-lucide="list-checks" class="w-3.5 h-3.5"></i> Pilih cabang →
+                </a>
+                {% elif s.branch_total > 0 %}
+                <div class="flex items-center gap-2">
+                  <span class="text-[12px] font-medium {{ 'text-ink' if s.branch_selected > 0 else 'text-warning' }} tabular-nums">
+                    {{ s.branch_selected }}/{{ s.branch_total }} cabang
+                  </span>
+                  <button type="button"
+                    hx-get="/accounts/{{ s.account_id }}/schedule-branches" hx-target="#modal-root" hx-swap="innerHTML"
+                    class="inline-flex items-center gap-1 h-7 px-2.5 rounded-control border border-hairline text-[11px] font-medium text-ink hover:bg-surface-hover transition-colors cursor-pointer">
+                    Atur
+                  </button>
+                </div>
+                {% else %}
+                <span class="text-[12px] text-subtle">Auto-cek saat run</span>
+                {% endif %}
+              </td>
               <td class="py-3.5 pl-4 pr-5 align-middle tabular-nums text-[13px] text-muted whitespace-nowrap">
                 {{ s.last_run_at | local_dt if s.last_run_at else 'belum' }}
               </td>
@@ -98,8 +119,8 @@
     {% endfor %}
   </div>
   <p class="px-5 py-3 text-[11px] text-subtle border-t border-hairline">
-    Maks 2 job paralel &amp; antrian per akun tetap berlaku (E6/E7). Akun dengan job aktif atau gagal auth dilewati scheduler
-    sampai antrian kosong / job di-retry.
+    Maks 2 job paralel &amp; antrian per akun tetap berlaku (E6/E7). Akun dengan job aktif, gagal auth, atau menunggu pilihan cabang dilewati scheduler
+    sampai selesai / dipilih.
   </p>
   {% elif q %}
   <div class="py-10 px-6 text-center">

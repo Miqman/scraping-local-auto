@@ -32,11 +32,15 @@
             {{ j.date_from }} <span class="text-subtle">→</span> {{ j.date_to }}
           </td>
           <td class="py-3.5 px-4">
+            {% if j.status == 'awaiting_branches' %}
+            <span class="text-[12px] font-medium text-warning">Pilih cabang →</span>
+            {% else %}
             <span class="tabular-nums font-semibold text-ink">{{ j.done_count }}</span><span class="text-subtle tabular-nums">/{{ j.branch_total }}</span>
             <div class="mt-1 h-1 w-16 rounded-full bg-hairline-subtle overflow-hidden">
               <div class="h-full rounded-full {{ 'bg-success' if j.done_count == j.branch_total and j.branch_total > 0 else 'bg-primary' }}"
                    style="width: {{ (j.done_count / j.branch_total * 100) if j.branch_total else 0 }}%"></div>
             </div>
+            {% endif %}
           </td>
           <td class="py-3.5 px-4 tabular-nums font-semibold text-ink">{{ j.trx_count }}</td>
           <td class="py-3.5 px-4">{{ m.badge(j.status, job_label[j.status]) }}</td>

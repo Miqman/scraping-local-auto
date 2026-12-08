@@ -91,18 +91,24 @@ Dump DOM tersanitasi untuk diagnosa selector: env `SLA_DEBUG_DUMP=1` → `data/d
 **Interval menit per akun (minimal 1, default 60)**, opt-in. UI: halaman **Jadwal Otomatis** (menu
 sidebar Konfigurasi) berupa accordion per POS (`<details>` native) — search akun/username/POS,
 toggle sekali klik per akun / per POS / semua merchant, interval edit inline langsung simpan.
-Scheduler in-process (`app/scheduler.py`, tick 10 detik) membuat job `queued` yang **mengulang rentang
-job terakhir akun PERSIS** (refresh data yang sama, tanpa geser tanggal; job pertama akun =
-kemarin..hari ini) dan **memakai ulang cabang job terakhir** (`db.last_job_branches`; akun belum punya
-job → auto-fetch semua) — runner mengambilnya seperti job manual: batas E6 (akun sama antri) / E7
-(maks 2 paralel), retry, export, status live sama. Override manual = **Job Baru**.
+Scheduler in-process (`app/scheduler.py`, tick 10 detik) membuat job `queued` **terpisah per 1 tanggal
+untuk kemarin dan hari ini** (`yesterday..yesterday` lalu `today..today`, berdasarkan tanggal lokal mesin)
+sehingga file Excel & upload FTP terpisah per hari, dan **otomatis mengaktifkan kirim FTP** (`auto_upload=1`)
+bila server FTP sudah terkonfigurasi (run manual lewat **Job Baru** tetap bebas memilih tanggal tanpa
+mengubah jadwal). Cabang memakai pilihan per akun (`account_branches.selected=1`, fallback
+`db.last_job_branches` untuk akun lama; kosong → 1 job discovery hari ini saja). Bila discovery menemukan
+**>1 cabang**, job berhenti bersih di status `Pilih Cabang` (`awaiting_branches`, browser ditutup, slot
+runner bebas) agar operator memilih cabang di Detail Job sebelum penarikan transaksi dimulai (1 cabang
+langsung scrape). Cabang jadwal juga bisa diubah kapan saja via tombol **Atur** di halaman **Jadwal
+Otomatis**. Runner mengambil job terjadwal seperti job manual: batas E6 (job hari ini antri sampai job
+kemarin selesai) / E7, retry, export, dan status live sama.
 
 - **Hanya saat aplikasi terbuka** — scheduler hidup di proses app; tutup = tidak jalan, tanpa backfill.
 - **At-most-once per interval:** `last_run_at` ditandai sebelum job dibuat; due bila `now >= last_run_at + interval`.
 - **Catch-up:** interval sudah lewat saat app dibuka → langsung due sekali (bukan backfill hari terlewat).
-- **Skip akun busy** (ada job queued/running/waiting) tanpa menandai — jangan menumpuk antrian pada interval pendek.
+- **Skip akun busy / menunggu pilihan cabang** (`awaiting_branches` atau katalog cabang belum dipilih) tanpa menandai — jangan menumpuk antrian atau job discovery berulang.
 - **Tahan bila job terakhir gagal `[auth]`** sampai retry/manual — cegah lockout (1440 login/hari pada interval 1 menit).
-- **Purge retensi 90 hari** dijalankan scheduler sekali per ganti hari (interval pendek = banyak job).
+- **Auto-replace & retensi 7 hari:** begitu job baru selesai `done` untuk `(akun, tanggal)` dan cabang yang sama, job lama yang tergantikan dihapus otomatis (transaksi sudah pindah ke job terbaru; Riwayat FTP ikut ringkas 1 baris per tanggal). Purge retensi 7 hari + `incremental_vacuum` berjalan saat startup dan sekali per ganti hari agar ukuran `app.db` tetap kecil.
 - POS yang crawler-nya belum tersedia (mis. `kasirstaff`) dilewati + log peringatan.
 - Hapus akun → jadwal ikut terhapus (CASCADE). Zona waktu = lokal mesin.
 - **Migrasi:** DB lama (`run_at`/`last_run_date`) → `interval_minutes`/`last_run_at` otomatis saat `init()`;
@@ -213,7 +219,7 @@ Tidak ada request eksternal: distribusi file tetap manual (PRD §11 utuh). Hapus
   di log, pesan error, dan tombol "Salin detail error".
 - Nol request eksternal saat runtime: font/CSS/htmx/lucide semua lokal (`static/`).
 - Hapus akun → profil browser ikut terhapus (S6); hapus akun ber-job ditolak RESTRICT (E17).
-- Retensi job 90 hari saat startup (E18). SQLite tidak dienkripsi at-rest — risiko residual S4,
+- Retensi job 7 hari saat startup & harian (E18) + auto-replace job lama pada tanggal sama + `incremental_vacuum`. SQLite tidak dienkripsi at-rest — risiko residual S4,
   SQLCipher dievaluasi saat M2; aktifkan disk encryption OS.
 
 ## Troubleshooting

@@ -115,7 +115,7 @@
     setVal("f-sort", p.sort || "id");
     setVal("f-dir", p.dir || "desc");
     if (p.view) setVal("f-view", p.view);
-    if (elt && elt.classList && elt.classList.contains("stat-card")) {
+    if (elt && elt.classList && (elt.classList.contains("stat-card") || elt.classList.contains("status-filter-btn"))) {
       setVal("f-status", p.status || "");
     }
     var n = ["q", "status", "pos", "date_from", "date_to"].filter(function (k) { return p[k]; }).length;
@@ -212,8 +212,49 @@
   });
 
   // ---------- Pilih semua / kosongkan cabang ----------
-  window.toggleAllBranches = function (checked) {
-    var boxes = document.querySelectorAll("#branch-candidates input[name=branches], #manual-branches input[name=branches]");
+  window.toggleAllBranches = function (checked, selector) {
+    var q = selector || "#branch-candidates input[name=branches], #manual-branches input[name=branches]";
+    var boxes = document.querySelectorAll(q);
     for (var i = 0; i < boxes.length; i++) boxes[i].checked = checked;
   };
+
+  // ---------- Searchable dropdown POS (delegated — aman setelah htmx swap) ----------
+  function closePosCombos() {
+    document.querySelectorAll("[data-pos-menu]").forEach(function (m) { m.classList.add("hidden"); });
+    document.querySelectorAll("[data-pos-trigger]").forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+  }
+  document.addEventListener("click", function (e) {
+    var trig = e.target.closest("[data-pos-trigger]");
+    if (trig) {
+      var box = trig.closest("[data-pos-combo]");
+      var menu = box && box.querySelector("[data-pos-menu]");
+      var wasOpen = menu && !menu.classList.contains("hidden");
+      closePosCombos();
+      if (menu && !wasOpen) {
+        menu.classList.remove("hidden");
+        trig.setAttribute("aria-expanded", "true");
+        var inp = menu.querySelector("[data-pos-filter]");
+        if (inp) { inp.value = ""; inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); }
+      }
+      return;
+    }
+    if (!e.target.closest("[data-pos-menu]")) closePosCombos();
+  });
+  document.addEventListener("input", function (e) {
+    var inp = e.target.closest("[data-pos-filter]");
+    if (!inp) return;
+    var menu = inp.closest("[data-pos-menu]");
+    var q = inp.value.trim().toLowerCase();
+    var shown = 0;
+    menu.querySelectorAll("[data-pos-item]").forEach(function (el) {
+      var ok = !q || el.getAttribute("data-pos-item").indexOf(q) >= 0;
+      el.classList.toggle("hidden", !ok);
+      if (ok) shown++;
+    });
+    var empty = menu.querySelector("[data-pos-empty]");
+    if (empty) empty.classList.toggle("hidden", shown > 0);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") closePosCombos();
+  });
 })();

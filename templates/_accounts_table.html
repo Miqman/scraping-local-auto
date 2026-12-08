@@ -1,50 +1,121 @@
 {% import "macros.html" as m %}
 {% set pos_names = {} %}
 {% for p in pos_registry %}{% set _ = pos_names.update({p.code: p.name}) %}{% endfor %}
-<section id="accounts-table" class="card overflow-hidden">
+<section id="accounts-table" class="card"
+  hx-get="/partials/accounts" hx-trigger="refreshAccounts from:body" hx-target="this" hx-swap="outerHTML"
+  hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: document.getElementById("acc-pos") ? document.getElementById("acc-pos").value : "", page: document.getElementById("acc-page") ? document.getElementById("acc-page").value : 1}'>
+  <input type="hidden" id="acc-pos" value="{{ accounts.pos }}">
+  <input type="hidden" id="acc-page" value="{{ accounts.page }}">
+
+  {% if accounts.all_total > 0 %}
+  <div class="px-5 py-3.5 border-b border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div id="acc-search" hx-preserve class="relative flex-1 sm:max-w-xs">
+      <i data-lucide="search" class="w-4 h-4 text-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+      <input id="acc-q" name="q" type="text" value="{{ accounts.q }}" placeholder="Cari merchant atau username…"
+        class="control w-full pl-9 pr-3" aria-label="Cari akun merchant"
+        hx-get="/partials/accounts" hx-trigger="keyup changed delay:300ms"
+        hx-target="#accounts-table" hx-swap="outerHTML"
+        hx-vals='js:{q: document.getElementById("acc-q").value, pos: document.getElementById("acc-pos") ? document.getElementById("acc-pos").value : "", page: 1}'>
+    </div>
+    <div class="flex items-center gap-2.5 flex-wrap">
+      <div class="relative" data-pos-combo>
+        <button type="button" data-pos-trigger aria-haspopup="listbox" aria-expanded="false"
+          class="control min-w-[200px] pl-3 pr-8 text-left font-medium cursor-pointer flex items-center justify-between gap-2">
+          <span class="truncate">
+            {% if accounts.pos %}{{ pos_names.get(accounts.pos, accounts.pos) }} ({{ accounts.pos_counts.get(accounts.pos, 0) }}){% else %}Semua POS ({{ accounts.all_total }}){% endif %}
+          </span>
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+        </button>
+        <div data-pos-menu class="hidden absolute right-0 mt-1.5 w-64 z-30 card shadow-modal overflow-hidden">
+          <div class="p-2 border-b border-hairline relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-subtle absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input type="text" data-pos-filter placeholder="Cari nama atau kode POS…" autocomplete="off"
+              class="control w-full h-8 pl-8 pr-2.5 text-[12px]" aria-label="Cari POS">
+          </div>
+          <div class="max-h-60 overflow-y-auto py-1" role="listbox">
+            <button type="button" role="option" data-pos-item="semua pos"
+              hx-get="/partials/accounts"
+              hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: "", page: 1}'
+              hx-target="#accounts-table" hx-swap="outerHTML"
+              class="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-surface-hover transition-colors cursor-pointer {{ 'bg-primary-subtle text-primary font-semibold' if not accounts.pos else 'text-ink' }}">
+              <span>Semua POS</span>
+              <span class="text-[11px] tabular-nums {{ 'text-primary' if not accounts.pos else 'text-subtle' }}">{{ accounts.all_total }}</span>
+            </button>
+            {% for code, cnt in accounts.pos_counts.items() %}
+            {% set pname = pos_names.get(code, code) %}
+            <button type="button" role="option" data-pos-item="{{ (pname ~ ' ' ~ code) | lower }}"
+              hx-get="/partials/accounts"
+              hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: "{{ code }}", page: 1}'
+              hx-target="#accounts-table" hx-swap="outerHTML"
+              class="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-surface-hover transition-colors cursor-pointer {{ 'bg-primary-subtle text-primary font-semibold' if accounts.pos == code else 'text-ink' }}">
+              <span class="truncate">{{ pname }} <span class="font-mono text-[11px] text-subtle">{{ code }}</span></span>
+              <span class="text-[11px] tabular-nums shrink-0 {{ 'text-primary' if accounts.pos == code else 'text-subtle' }}">{{ cnt }}</span>
+            </button>
+            {% endfor %}
+            <div data-pos-empty class="hidden px-3 py-3 text-center text-[12px] text-muted">POS tidak ditemukan</div>
+          </div>
+        </div>
+      </div>
+      {% if accounts.pos or accounts.q %}
+      <button type="button" class="btn-secondary px-3" title="Reset filter"
+        hx-get="/partials/accounts" hx-vals='{"q": "", "pos": "", "page": 1}'
+        hx-target="#accounts-table" hx-swap="outerHTML"
+        onclick='var el=document.getElementById("acc-q"); if(el) el.value="";'>
+        <i data-lucide="filter-x" class="w-3.5 h-3.5 text-muted"></i> Reset
+      </button>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if accounts.rows %}
   <div class="overflow-x-auto [contain:paint]">
     <table class="w-full text-left border-collapse">
       <thead>
         <tr class="border-b border-hairline bg-canvas/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">
           <th class="py-3 pl-5 pr-4">Label Merchant</th>
           <th class="py-3 px-4">Username</th>
-          <th class="py-3 px-4">Dibuat</th>
+          <th class="py-3 px-4">Jadwal</th>
           <th class="py-3 px-4">Kirim FTP</th>
+          <th class="py-3 px-4">Dibuat</th>
           <th class="py-3 pl-4 pr-5 text-right"><span class="sr-only">Aksi</span></th>
         </tr>
       </thead>
       <tbody class="divide-y divide-hairline text-[14px]">
-        {% for pos, items in accounts | groupby('pos_code') %}
-        <tr class="bg-canvas/60">
-          <td colspan="5" class="py-2.5 pl-5 pr-5">
-            <div class="flex items-center gap-2.5">
-              <span class="overline text-[10px] text-muted">{{ pos_names.get(pos, pos) }}</span>
-              <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-primary-subtle text-primary tabular-nums">{{ items | length }}</span>
-              <span class="text-[11px] text-subtle font-mono">{{ pos }}</span>
-            </div>
-          </td>
-        </tr>
-        {% for a in items %}
+        {% for a in accounts.rows %}
         <tr class="hover:bg-surface-hover transition-colors">
           <td class="py-3.5 pl-5 pr-4">
             <div class="flex items-center gap-2.5">
               <span class="w-7 h-7 rounded-control bg-primary-subtle text-primary flex items-center justify-center shrink-0">
                 <i data-lucide="store" class="w-3.5 h-3.5"></i>
               </span>
-              <span class="text-[13px] font-semibold text-ink">{{ a.label }}</span>
+              <div class="min-w-0">
+                <div class="text-[13px] font-semibold text-ink leading-snug">{{ a.label }}</div>
+                <div class="text-[11px] text-subtle">{{ pos_names.get(a.pos_code, a.pos_code) }} · <span class="font-mono">{{ a.pos_code }}</span></div>
+              </div>
             </div>
           </td>
           <td class="py-3.5 px-4 text-[13px] text-muted font-mono">{{ a.username }}</td>
-          <td class="py-3.5 px-4 tabular-nums text-[13px] text-muted whitespace-nowrap">{{ m.fmt_dt(a.created_at) }}</td>
+          <td class="py-3.5 px-4 whitespace-nowrap">
+            <a href="/schedules?q={{ a.username | urlencode }}" title="Atur jadwal akun ini"
+               class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors {{ 'bg-primary-subtle text-primary hover:bg-primary/15' if a.schedule_enabled else 'bg-hairline-subtle text-muted hover:text-ink' }}">
+              {% if a.schedule_enabled %}
+              <i data-lucide="calendar-clock" class="w-3 h-3"></i> Otomatis · {{ a.interval_minutes }}m
+              {% else %}
+              Manual
+              {% endif %}
+            </a>
+          </td>
           <td class="py-3.5 px-4">
-            <label class="flex items-center cursor-pointer" title="Kirim Excel otomatis via FTP setelah job selesai (default job baru akun ini)">
+            <label class="flex items-center cursor-pointer" title="Default kirim Excel otomatis via FTP saat membuat Job Baru manual (jadwal otomatis sudah auto-FTP)">
               <input type="checkbox" id="ftp-auto-{{ a.id }}" class="toggle" {% if a.ftp_auto %}checked{% endif %}
                 aria-label="Kirim FTP otomatis {{ a.label }}"
                 hx-post="/accounts/{{ a.id }}/ftp-auto"
-                hx-vals='js:{enabled: document.getElementById("ftp-auto-{{ a.id }}").checked ? "1" : "0"}'
+                hx-vals='js:{enabled: document.getElementById("ftp-auto-{{ a.id }}").checked ? "1" : "0", q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: document.getElementById("acc-pos") ? document.getElementById("acc-pos").value : "", page: document.getElementById("acc-page") ? document.getElementById("acc-page").value : 1}'
                 hx-target="#accounts-table" hx-swap="outerHTML">
             </label>
           </td>
+          <td class="py-3.5 px-4 tabular-nums text-[13px] text-muted whitespace-nowrap">{{ m.fmt_dt(a.created_at) }}</td>
           <td class="py-3.5 pl-4 pr-5">
             <div class="flex items-center justify-end gap-1.5">
               <button type="button" title="Edit akun"
@@ -61,11 +132,52 @@
           </td>
         </tr>
         {% endfor %}
-        {% endfor %}
       </tbody>
     </table>
   </div>
-  {% if not accounts %}
+  <div class="px-5 py-3.5 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px] text-muted">
+    <div class="tabular-nums">
+      Menampilkan <span class="font-semibold text-ink">{{ (accounts.page - 1) * accounts.page_size + 1 }}–{{ [accounts.page * accounts.page_size, accounts.total] | min }}</span>
+      dari <span class="font-semibold text-ink">{{ accounts.total }}</span> akun
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button type="button" {% if accounts.page <= 1 %}disabled{% endif %}
+        hx-get="/partials/accounts"
+        hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: "{{ accounts.pos }}", page: {{ accounts.page - 1 }}}'
+        hx-target="#accounts-table" hx-swap="outerHTML"
+        class="h-8 px-3 rounded-control border border-hairline text-xs font-medium text-ink hover:bg-surface-hover disabled:text-subtle disabled:bg-canvas/50 disabled:cursor-not-allowed transition-colors cursor-pointer">Previous</button>
+      {% for p in range(1, accounts.pages + 1) %}
+        {% if p <= 2 or p > accounts.pages - 2 or (p >= accounts.page - 1 and p <= accounts.page + 1) %}
+        <button type="button"
+          hx-get="/partials/accounts"
+          hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: "{{ accounts.pos }}", page: {{ p }}}'
+          hx-target="#accounts-table" hx-swap="outerHTML"
+          class="h-8 w-8 rounded-control text-xs font-semibold tabular-nums transition-colors cursor-pointer {{ 'bg-primary text-white' if p == accounts.page else 'border border-hairline text-ink hover:bg-surface-hover' }}">{{ p }}</button>
+        {% elif p == 3 and accounts.page > 4 %}
+        <span class="text-subtle px-0.5">…</span>
+        {% elif p == accounts.pages - 2 and accounts.page < accounts.pages - 3 %}
+        <span class="text-subtle px-0.5">…</span>
+        {% endif %}
+      {% endfor %}
+      <button type="button" {% if accounts.page >= accounts.pages %}disabled{% endif %}
+        hx-get="/partials/accounts"
+        hx-vals='js:{q: document.getElementById("acc-q") ? document.getElementById("acc-q").value : "", pos: "{{ accounts.pos }}", page: {{ accounts.page + 1 }}}'
+        hx-target="#accounts-table" hx-swap="outerHTML"
+        class="h-8 px-3 rounded-control border border-hairline text-xs font-medium text-ink hover:bg-surface-hover disabled:text-subtle disabled:bg-canvas/50 disabled:cursor-not-allowed transition-colors cursor-pointer">Next</button>
+    </div>
+  </div>
+  {% elif accounts.all_total > 0 %}
+  <div class="py-12 px-6 text-center">
+    <h3 class="text-sm font-semibold text-ink">Tidak ada akun yang cocok</h3>
+    <p class="text-[13px] text-muted mt-1">Ubah kata kunci pencarian atau pilih tab POS lain.</p>
+    <button type="button" class="btn-secondary h-8 px-3 text-xs mt-3"
+      hx-get="/partials/accounts" hx-vals='{"q": "", "pos": "", "page": 1}'
+      hx-target="#accounts-table" hx-swap="outerHTML"
+      onclick='var el=document.getElementById("acc-q"); if(el) el.value="";'>
+      Reset filter
+    </button>
+  </div>
+  {% else %}
   <div class="py-14 px-6 text-center">
     <div class="w-11 h-11 rounded-full bg-hairline-subtle text-muted flex items-center justify-center mx-auto mb-3">
       <i data-lucide="key-round" class="w-5 h-5"></i>
