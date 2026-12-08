@@ -200,7 +200,8 @@ Kontrak file plugin (beda dari crawler bawaan hanya di import + deklarasi):
 2. Deklarasi `PLUGIN_API = 1` (harus cocok `crawlers.base.PLUGIN_API`; tidak cocok = ditolak dengan
    pesan minta file baru) dan opsional `PLUGIN_VERSION = "x.y"` (tampil di tabel Import POS).
 3. Tepat satu subclass `Crawler` dengan `pos_code` unik (huruf kecil/angka/`-`/`_`, 2–32 karakter);
-   bentrok POS bawaan ditolak, sesama plugin = overwrite (kirim ulang file = update POS).
+   `pos_code` sama dengan POS bawaan = override/hotfix tanpa rebuild app (hapus override = kembali ke bawaan),
+   sesama plugin = overwrite (kirim ulang file = update POS).
 4. Isi kelas mengikuti pola crawler bawaan di atas (login/list_branches/scrape_branch, `CrawlError`,
    `trx_id` stabil, uang string exact). Sertakan `_self_check()` + uji satu job nyata sebelum dikirim.
 

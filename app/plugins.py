@@ -3,8 +3,8 @@ dan dimuat runtime (importlib) — tanpa update aplikasi. Kontrak file plugin:
 - import absolut (from crawlers.base import ...), hanya stdlib + dependensi app;
 - PLUGIN_API = <cocok crawlers.base.PLUGIN_API>, opsional PLUGIN_VERSION = "x.y";
 - tepat satu subclass Crawler dengan pos_code unik (huruf kecil/angka/-/_).
-pos_code bentrok builtin ditolak; sesama plugin = overwrite (update file).
-File rusak dicatat sebagai error, tidak menggagalkan boot.
+pos_code sama dengan plugin lain / POS bawaan = overwrite/override (update tanpa rebuild app);
+hapus override mengembalikan POS bawaan. File rusak dicatat sebagai error, tidak menggagalkan boot.
 """
 import ast
 import importlib.util
@@ -23,7 +23,10 @@ log = logging.getLogger("sla.plugins")
 MAX_PLUGIN_BYTES = 512 * 1024
 _CODE_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 
-# code -> {"code","name","filename","version","api","error"}; error "" = terdaftar aktif
+# Snapshot POS bawaan saat startup: dipakai untuk restore ketika file override dihapus
+BUILTIN = {p.code: p for p in crawlers.REGISTRY}
+
+# code -> {"code","name","filename","version","api","override","error"}; error "" = terdaftar aktif
 PLUGINS = {}
 
 
@@ -60,8 +63,6 @@ def _validate(source: str) -> dict:
     code = next(iter(meta["codes"]))
     if not _CODE_RE.match(code):
         raise ValueError(f"pos_code '{code}' tidak valid (awali huruf kecil; huruf/angka/-/_; 2-32 karakter)")
-    if code in crawlers.BY_CODE and code not in PLUGINS:
-        raise ValueError(f"pos_code '{code}' bentrok dengan POS bawaan aplikasi")
     meta["code"] = code
     return meta
 
@@ -77,26 +78,34 @@ def _register(path: Path, meta: dict) -> dict:
     code = meta["code"]
     spec = importlib.util.spec_from_file_location(f"sla_plugin_{code}", path)
     mod = importlib.util.module_from_spec(spec)
+    prev_mod = sys.modules.get(spec.name)
     sys.modules[spec.name] = mod
     try:
         spec.loader.exec_module(mod)
         cls = next((v for v in vars(mod).values()
                     if isinstance(v, type) and issubclass(v, Crawler) and v is not Crawler
-                    and getattr(v, "pos_code", "") == code), None)
+                    and v.__module__ == mod.__name__ and getattr(v, "pos_code", "") == code), None)
         if cls is None:
             raise ValueError(f"Tidak ada subclass Crawler dengan pos_code '{code}' setelah dimuat")
         cls()  # instantiate sekali: konstruktor rusak ketahuan di sini, bukan saat job
     except Exception:
-        sys.modules.pop(spec.name, None)
+        if prev_mod is not None:
+            sys.modules[spec.name] = prev_mod
+        else:
+            sys.modules.pop(spec.name, None)
         raise
-    _unregister(code, drop_module=False)  # update: ganti entri lama; modul baru tetap di sys.modules
-    crawlers.REGISTRY.append(crawlers.PosMeta(
+    new_meta = crawlers.PosMeta(
         code, getattr(cls, "name", "") or code, getattr(cls, "base_url", "") or "",
         getattr(cls, "max_range_days", 31), getattr(cls, "gate_kind", "") or "tidak diketahui",
-        True, cls, milestone="import"))
-    crawlers.BY_CODE[code] = crawlers.REGISTRY[-1]
+        True, cls, milestone="import")
+    idx = next((i for i, p in enumerate(crawlers.REGISTRY) if p.code == code), None)
+    if idx is not None:
+        crawlers.REGISTRY[idx] = new_meta
+    else:
+        crawlers.REGISTRY.append(new_meta)
+    crawlers.BY_CODE[code] = new_meta
     return {"code": code, "name": getattr(cls, "name", "") or code, "filename": path.name,
-            "version": meta["version"], "api": meta["api"], "error": ""}
+            "version": meta["version"], "api": meta["api"], "override": code in BUILTIN, "error": ""}
 
 
 def import_bytes(data: bytes) -> dict:
@@ -112,11 +121,15 @@ def import_bytes(data: bytes) -> dict:
     except SyntaxError as exc:
         raise ValueError(f"Sintaks Python tidak valid: {exc}")
     path = plugins_dir() / f"{meta['code']}.py"  # nama kanonik dari pos_code, bukan nama upload
+    prev = path.read_bytes() if path.exists() else None
     path.write_text(source, encoding="utf-8")
     try:
         entry = _register(path, meta)
     except Exception as exc:
-        path.unlink(missing_ok=True)  # jangan tinggalkan file yang gagal dimuat
+        if prev is not None:
+            path.write_bytes(prev)  # rollback update gagal: pertahankan versi lama di disk
+        else:
+            path.unlink(missing_ok=True)  # jangan tinggalkan file baru yang gagal dimuat
         raise ValueError(f"Plugin gagal dimuat: {exc}")
     PLUGINS[entry["code"]] = entry
     log.info("plugin POS %s diimport (%s)", entry["code"], entry["filename"])
@@ -128,8 +141,18 @@ def delete(code: str) -> bool:
     if entry is None:
         return False
     (plugins_dir() / entry["filename"]).unlink(missing_ok=True)
-    _unregister(code)
-    log.info("plugin POS %s dihapus", code)
+    if code in BUILTIN:
+        sys.modules.pop(f"sla_plugin_{code}", None)
+        idx = next((i for i, p in enumerate(crawlers.REGISTRY) if p.code == code), None)
+        if idx is not None:
+            crawlers.REGISTRY[idx] = BUILTIN[code]
+        else:
+            crawlers.REGISTRY.append(BUILTIN[code])
+        crawlers.BY_CODE[code] = BUILTIN[code]
+        log.info("override POS bawaan %s dihapus (kembali ke bawaan)", code)
+    else:
+        _unregister(code)
+        log.info("plugin POS %s dihapus", code)
     return True
 
 
@@ -143,7 +166,7 @@ def load_all() -> None:
             PLUGINS[meta["code"]] = _register(path, meta)
         except Exception as exc:
             PLUGINS[key] = {"code": key, "name": key, "filename": path.name,
-                            "version": "", "api": None, "error": str(exc)}
+                            "version": "", "api": None, "override": key in BUILTIN, "error": str(exc)}
             log.warning("plugin %s gagal dimuat: %s", path.name, exc)
 
 
@@ -182,11 +205,24 @@ def _self_check() -> None:
     (plugins_dir() / "rusak.py").write_text("PLUGIN_API = 1\npos_code = 'x'\n", encoding="utf-8")
     load_all()
     assert PLUGINS["rusak"]["error"]
-    # tolak: API salah, relatif, bentrok builtin, sintaks rusak, tanpa kelas
+    # override POS bawaan ('demo') via subclass langsung: harus pilih kelas plugin, bukan base class
+    orig_demo = cr.BY_CODE["demo"]
+    reg_len = len(cr.REGISTRY)
+    sub_ov = (
+        "from crawlers.demo import DemoCrawler\n"
+        "PLUGIN_API = 1\nPLUGIN_VERSION = '2.0'\n"
+        "class DemoPatch(DemoCrawler):\n"
+        "    pos_code = 'demo'\n    name = 'Demo Patch'\n"
+    ).encode()
+    ov = import_bytes(sub_ov)
+    assert ov["override"] is True and cr.get_crawler("demo").name == "Demo Patch"
+    assert cr.BY_CODE["demo"].crawler.__name__ == "DemoPatch"
+    assert len(cr.REGISTRY) == reg_len  # ganti in-place, tidak mendobel
+    assert delete("demo") and cr.BY_CODE["demo"] is orig_demo and "demo" not in PLUGINS
+    # tolak: API salah, relatif, sintaks rusak, tanpa kelas
     for bad, frag in [
         (good.replace(b"PLUGIN_API = 1", b"PLUGIN_API = 99"), "PLUGIN_API"),
         (good.replace(b"from crawlers.base import Crawler", b"from .base import Crawler"), "absolut"),
-        (good.replace(b"tokox", b"demo"), "bentrok"),
         (b"def (", "Sintaks"),
         (b"PLUGIN_API = 1\n", "subclass"),
         (b"", "kosong"),
@@ -197,6 +233,16 @@ def _self_check() -> None:
         except ValueError as exc:
             assert frag in str(exc), (frag, str(exc))
     assert "tokox" in cr.BY_CODE  # penolakan tidak merusak plugin aktif
+    # update gagal saat runtime -> rollback file lama + sys.modules tetap utuh
+    broken_upd = good.replace(b"Toko X", b"Toko X broken") + b"\nraise RuntimeError('boom')\n"
+    try:
+        import_bytes(broken_upd)
+        raise AssertionError("seharusnya ditolak: runtime boom")
+    except ValueError as exc:
+        assert "boom" in str(exc), str(exc)
+    assert "sla_plugin_tokox" in sys.modules and (plugins_dir() / "tokox.py").exists()
+    assert "Toko X v2" in (plugins_dir() / "tokox.py").read_text(encoding="utf-8")
+    assert cr.get_crawler("tokox").name == "Toko X v2"
     # hapus: registry + file hilang; akun lama tetap ada (guard available=False di create_job)
     assert delete("tokox") and not delete("tokox")
     assert "tokox" not in cr.BY_CODE and not (plugins_dir() / "tokox.py").exists()

@@ -19,7 +19,9 @@
         <tr class="hover:bg-surface-hover transition-colors">
           <td class="py-3.5 pl-5 pr-4">
             <div class="text-[13px] font-semibold text-ink">{{ p.name }}</div>
-            <div class="text-[11px] text-subtle font-mono">{{ p.code }}</div>
+            <div class="text-[11px] text-subtle">
+              <span class="font-mono">{{ p.code }}</span>{% if p.override %} · <span class="text-warning">override bawaan</span>{% endif %}
+            </div>
           </td>
           <td class="py-3.5 px-4 text-[13px] text-muted font-mono">{{ p.filename }}</td>
           <td class="py-3.5 px-4 tabular-nums text-[13px] text-muted whitespace-nowrap">
@@ -35,7 +37,14 @@
           </td>
           <td class="py-3.5 pl-4 pr-5">
             <div class="flex items-center justify-end gap-1.5">
-              {% if p.code not in builtin_codes %}
+              {% if p.override %}
+              <button type="button" title="Kembalikan ke bawaan"
+                hx-post="/plugins/{{ p.code }}/delete" hx-target="#plugins-table" hx-swap="outerHTML"
+                hx-confirm="Hapus override {{ p.name }} dan kembali memakai versi bawaan aplikasi?"
+                class="h-8 w-8 rounded-control border border-hairline text-muted hover:text-ink hover:bg-surface-hover flex items-center justify-center transition-colors cursor-pointer">
+                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+              </button>
+              {% else %}
               <button type="button" title="Hapus POS"
                 hx-post="/plugins/{{ p.code }}/delete" hx-target="#plugins-table" hx-swap="outerHTML"
                 hx-confirm="Hapus POS {{ p.name }}? Akun yang memakainya tidak bisa membuat job baru sampai file diimport lagi."

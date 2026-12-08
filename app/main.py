@@ -840,8 +840,7 @@ def cancel_job_upload(request: Request, job_id: int):
 # ================= Import POS (plugin manual) =================
 
 def _plugins_ctx():
-    return {"plugins": plugins.list_plugins(), "builtin_codes": [
-        p.code for p in crawlers.REGISTRY if p.milestone != "import"]}
+    return {"plugins": plugins.list_plugins()}
 
 
 @app.get("/plugins", response_class=HTMLResponse)
@@ -861,20 +860,23 @@ async def import_plugin(request: Request):
         # 200 + toast error: htmx tidak swap non-2xx; pola penolakan rumah = save_schedule
         hx_trigger(headers, {"toast": {"msg": str(exc), "kind": "error"}, "refreshPlugins": True})
         return render(request, "_plugins_table.html", headers=headers, **_plugins_ctx())
-    hx_trigger(headers, {"toast": {"msg": f"POS {entry['name']} ({entry['code']}) siap dipakai — "
-                                          "buat akun merchant untuk POS ini", "kind": "success"},
-                         "refreshPlugins": True})
+    msg = (f"POS bawaan {entry['name']} ({entry['code']}) diperbarui (override) — akun & jadwal lama otomatis memakai script baru"
+           if entry.get("override") else
+           f"POS {entry['name']} ({entry['code']}) siap dipakai — buat akun merchant untuk POS ini")
+    hx_trigger(headers, {"toast": {"msg": msg, "kind": "success"}, "refreshPlugins": True})
     return render(request, "_plugins_table.html", headers=headers, **_plugins_ctx())
 
 
 @app.post("/plugins/{code}/delete", response_class=HTMLResponse)
 def delete_plugin(request: Request, code: str):
     headers = {}
+    was_override = code in plugins.BUILTIN
     if not plugins.delete(code):
         raise HTTPException(404)
-    hx_trigger(headers, {"toast": {"msg": f"POS {code} dihapus — akun terkait tidak bisa job baru "
-                                          "sampai file diimport lagi", "kind": "success"},
-                         "refreshPlugins": True})
+    msg = (f"Override POS {code} dihapus — kembali memakai versi bawaan aplikasi"
+           if was_override else
+           f"POS {code} dihapus — akun terkait tidak bisa job baru sampai file diimport lagi")
+    hx_trigger(headers, {"toast": {"msg": msg, "kind": "success"}, "refreshPlugins": True})
     return render(request, "_plugins_table.html", headers=headers, **_plugins_ctx())
 
 

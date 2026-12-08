@@ -1,13 +1,14 @@
 ---
 name: pos-plugin
-description: Build a new POS crawler as an importable plugin file for scraping-local-auto. Use when the user asks to add/create a new POS via import, port a reference crawler or browser HAR file (.har) to a plugin, or make a "file py untuk import pos". Codifies the two port patterns, HAR digest, the plugin contract, and the one-command validator.
+description: Build or hotfix a POS crawler as an importable plugin file for scraping-local-auto. Use when the user asks to add/create a new POS via import, hotfix/override a builtin or imported POS via import, port a reference crawler or browser HAR file (.har) to a plugin, or make a "file py untuk import pos". Codifies the two port patterns, HAR digest, the plugin contract, and the one-command validator.
 ---
 
 # POS plugin (import POS)
 
-Project: the `scraping-local-auto` repo (your current working directory). Users add new POS by
-importing a single `.py` file (halaman **Import POS**) — no app update. Your job: produce that
-file, validate it, hand it over. Do NOT register it in `crawlers/__init__.py` (that's for builtin POS).
+Project: the `scraping-local-auto` repo (your current working directory). Users add new POS or
+hotfix/override existing POS (including builtins) by importing a single `.py` file (halaman
+**Import POS**) — no app update. Your job: produce that file, validate it, hand it over. Do NOT
+register it in `crawlers/__init__.py` (that's for builtin POS).
 
 This skill lives in the repo (`.agents/skills/pos-plugin/`) so it travels with `git clone` to any
 device — no per-device setup. Paths below are repo-relative; adapt machine-specific bits (Python,
@@ -34,9 +35,11 @@ Pick whichever source the user provides:
    one short snippet if needed. Keep `.har` files untracked (`*.har` is gitignored).
 
 ## Pick the pattern (least code that fully works)
-1. **Subclass a builtin** — when login is the SAME as an existing builtin POS and only the data
-   endpoint differs. `from crawlers.<builtin> import <Builtin>Crawler`, subclass it, override ONLY
-   `scrape_branch` (and `pos_code`/`name`). Inherits login + gate + the post-login gate fix.
+1. **Subclass a builtin** — when login is the SAME as an existing builtin POS and only part of the
+   flow/endpoint differs (either a new variant like `siberposv2`, or an in-place hotfix reusing the
+   builtin's `pos_code`, e.g. `majoo`). `from crawlers.<builtin> import <Builtin>Crawler`, subclass
+   it, declare `pos_code = "..."` explicitly in the subclass body, and override only the changed
+   method(s). Inherits login + gate + the post-login gate fix.
    Exemplar (repo root, if present): `import_siberposv2.py` (subclasses `crawlers.siberpos`,
    daily `/api/summary/sales`).
 2. **Full port** — when the login flow is new/different. Copy a builtin-style crawler, convert to
@@ -49,8 +52,10 @@ A subclass of a builtin resolves fine in the frozen exe (the builtin is in the P
 - Absolute imports only: `from crawlers.base import Crawler, CrawlContext, date_chunks, stable_trx_id`
   (NEVER `from .base`). Only stdlib + modules already bundled in the app.
 - `PLUGIN_API = 1` (must equal `crawlers.base.PLUGIN_API`) and `PLUGIN_VERSION = "x.y"`.
-- Exactly ONE `Crawler` subclass with a unique `pos_code` (lowercase start, `[a-z0-9_-]`, 2–32 chars).
-  Must NOT collide with a builtin code (e.g. use `siberposv2`, not `siberpos`).
+- Exactly ONE `Crawler` subclass declaring `pos_code` explicitly in its class body (lowercase start,
+  `[a-z0-9_-]`, 2–32 chars). Use a new code for a new POS/variant (e.g. `siberposv2`), or reuse an
+  existing plugin/builtin code (e.g. `majoo`) to override/hotfix it in-place (existing accounts and
+  schedules automatically switch to the imported script; deleting the override restores the builtin).
 - Implement `login(ctx,u,p)`, `list_branches(ctx)->[(key,name)]`, `scrape_branch(ctx,key,from,to)->Iterator[list[dict]]`.
   Errors via `CrawlError(code,...)`; rows need stable `trx_id`, `trx_date`, money as exact string; keep full raw row.
 - Add a `_self_check()` (fake-page/session, no network) — the validator runs it.
@@ -67,6 +72,8 @@ delivering (needs `sidecar/dist/sla-sidecar/sla-sidecar.exe`; build via `python 
 if absent). PASS = ready to send; FAIL = fix and re-run.
 
 ## Deliver
-Tell the user: Import POS → choose the file → create a merchant account for that POS → run a job.
+Tell the user: Import POS → choose the file → for a new POS, create a merchant account and run a
+job; for an update/override of an existing POS, existing accounts and schedules immediately use the
+new script (no restart needed, and deleting an override restores the builtin).
 Note any field-name assumptions (raw_json keeps the full response as source of truth). Don't commit
 the plugin file unless asked; don't rebuild the app unless asked (plugins need no rebuild).
