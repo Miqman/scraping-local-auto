@@ -54,7 +54,18 @@ captcha/OTP lolos otomatis — sisanya berjalan sendiri. Semua data tersimpan lo
 2. File langsung terunduh ke folder **Downloads** komputer Anda (Explorer terbuka menunjuk file itu).
    Nama file: `{pos}_{label}_{dari}_{sampai}_{idjob}.xlsx`. Salinan juga tersimpan di folder export
    aplikasi: `%APPDATA%\scraping-local-auto-desktop\data\exports`.
-3. Kirim file ke server sesuai instruksi tim (upload FTP otomatis menyusul di update berikutnya).
+3. **Kirim ke server otomatis (FTP)** — bila tim sudah memberi akses FTP:
+   - Menu **FTP** (sidebar Konfigurasi) → isi host, port, username, password server → **Tes koneksi**
+     → **Simpan**. Password tersimpan terenkripsi dan tidak pernah ditampilkan ulang.
+   - Aktifkan **Kirim FTP** pada akun di menu **Akun Merchant** (semua job akun itu, termasuk job
+     terjadwal, otomatis terkirim setelah selesai), **atau** centang **Kirim otomatis via FTP**
+     saat membuat job di **Job Baru** (hanya job itu).
+   - File masuk ke folder `/{nama POS}/{username akun}/` di server dengan nama file yang sama
+     seperti Export Excel. Status terlihat di **Detail Job** (chip FTP) dan riwayat di menu **FTP**.
+   - Belum terkirim? Tombol **Kirim FTP** / **Kirim ulang** di Detail Job mengirim manual kapan pun.
+     Tidak ingin job tertentu terkirim? Klik **Jangan kirim** sebelum file terkirim.
+   - Gangguan jaringan dicoba ulang otomatis (maks 5 kali, jeda makin panjang). Error `[auth]`
+     (password FTP salah) berhenti sampai Anda perbaiki di menu FTP lalu kirim ulang manual.
    Job kosong (0 transaksi) tetap menghasilkan Excel ber-header — itu normal, bukan gagal.
 
 ## 5. Jadwal otomatis (opsional)

@@ -1,0 +1,27 @@
+{% set auto_on = form.auto_upload == '1' if form else ftp_auto_default %}
+{% if ftp_configured %}
+<label class="flex items-start gap-3 rounded-control border border-hairline px-4 py-3 cursor-pointer transition-colors has-[:checked]:bg-primary-subtle has-[:checked]:border-primary/30 hover:bg-surface-hover">
+  <input type="checkbox" name="auto_upload" value="1" {% if auto_on %}checked{% endif %}
+    class="w-4 h-4 mt-0.5 accent-primary cursor-pointer shrink-0">
+  <span>
+    <span class="block text-[13px] font-semibold text-ink">Kirim otomatis via FTP</span>
+    <span class="block mt-0.5 text-[12px] text-muted leading-relaxed">
+      Excel dikirim ke server FTP setelah job selesai{% if ftp_remote_dir %} — folder tujuan
+      <span class="font-mono text-[11px] text-ink">{{ ftp_remote_dir }}/</span>{% endif %}.
+      Tanpa centang, kirim manual lewat tombol <span class="font-medium text-ink">Kirim FTP</span> di halaman job.
+    </span>
+  </span>
+</label>
+{% else %}
+<div class="flex items-start gap-3 rounded-control border border-dashed border-hairline bg-canvas/60 px-4 py-3">
+  <input type="checkbox" disabled class="w-4 h-4 mt-0.5 accent-primary shrink-0 cursor-not-allowed"
+    aria-label="Kirim otomatis via FTP (belum dikonfigurasi)">
+  <span>
+    <span class="block text-[13px] font-semibold text-subtle">Kirim otomatis via FTP</span>
+    <span class="block mt-0.5 text-[12px] text-muted leading-relaxed">
+      Koneksi FTP belum dikonfigurasi.
+      <a href="/ftp" class="text-primary hover:underline font-medium">Atur koneksi FTP →</a>
+    </span>
+  </span>
+</div>
+{% endif %}

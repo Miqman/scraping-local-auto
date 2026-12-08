@@ -371,7 +371,7 @@ Aturan data:
 | # | Pertanyaan | Ditanyakan ke | Blocking |
 |---|---|---|---|
 | Q1 | Kolom/format Excel final yang diterima server | Tim server | M2 (FTP) |
-| Q2 | Target FTP: host, folder, kredensial | Owner/tim server | M2 |
+| Q2 | ~~Target FTP: host, folder, kredensial~~ **Terjawab 2026-12-01** (owner): 149.129.237.207:21, user local-scraping, folder /{pos}/{username}/ — lihat keputusan §12 | Owner/tim server | ✓ |
 | Q3 | KasirStaffPOS: URL website + akun contoh | Tim operator | M1 |
 | Q4 | Teknologi wrapper desktop (kandidat kuat: Electron membungkus UI localhost; alternatif Tauri/PyInstaller+webview) | Developer | M2 |
 | Q5 | Spesifikasi jadwal (jam, timezone, hari) | Owner | Fitur scheduler |
@@ -473,6 +473,22 @@ Aturan data:
   langkah build installer di Windows (PowerShell: Python 3.12, Node 22, Git, venv, fetch
   Camoufox, sidecar, dist:win, SmartScreen, checklist verifikasi, troubleshooting) melengkapi
   `BUILD-MAC.md`. README menautkan keduanya.
+- **2026-12-01 — Q2 terjawab owner: target FTP dikonfirmasi + T26 dikerjakan.** Owner memberi
+  endpoint `149.129.237.207:21`, user `local-scraping` (password disimpan terenkripsi di app,
+  tidak di repo), dan meminta folder remote **sesuai nama POS + username akun**:
+  `/{pos_code}/{username tersanitasi}/{nama file export E12}.xlsx`. Keputusan UX (owner setuju):
+  **opt-in tiga lapis** — default per akun (`accounts.ftp_auto`, toggle di Akun), override per
+  job (checkbox "Kirim otomatis via FTP" di Job Baru, prefill default akun), koreksi manual di
+  Detail Job (Kirim FTP / Kirim ulang / Jangan kirim). Job scheduler mewarisi default akun.
+  Uploader = tick asyncio terpisah (pola scheduler), executor 1 thread — tidak memakan slot
+  scrape E7; DB `job_uploads` = sumber kebenaran status; upload atomik STOR `.part` → verifikasi
+  SIZE → RNFR/RNTO; retry backoff 1/5/15/30/60 menit maks 5, `[auth]`/`[ftp]` tanpa auto-retry
+  (pola E4); restart memulihkan `uploading → pending` (pola E5). Server vsFTPd 3.0.3 di balik
+  NAT: PASV membalas IP privat → klien **wajib EPSV** (subclass ftplib, tanpa dependensi baru).
+  **Risiko residual dicatat owner: FTP port 21 plaintext (tanpa AUTH TLS di server) — kredensial
+  + data merchant melintas tanpa enkripsi; rekomendasi FTPS/SFTP/VPN ke tim server tetap terbuka.**
+  Q1 (kolom Excel final) masih terbuka — upload memakai export T12 apa adanya; perubahan kolom
+  nanti hanya menyentuh `app/export.py`. Bukti: `scripts/acceptance_ftp.py` terhadap server nyata.
 
 ## 13. Acceptance Criteria (observable, per fitur wajib)
 

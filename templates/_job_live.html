@@ -12,6 +12,13 @@
       <span class="text-[12px] text-muted tabular-nums">dibuat {{ m.fmt_dt(job.created_at) }}</span>
       {% if job.finished_at %}<span class="text-[12px] text-muted tabular-nums">· selesai {{ m.fmt_dt(job.finished_at) }}</span>{% endif %}
       <span class="text-[12px] text-subtle tabular-nums">· {{ trx_total }} transaksi di DB</span>
+      {% if upload %}
+      {{ m.badge(upload.status, 'FTP: ' + upload_label.get(upload.status, upload.status)) }}
+      {% elif job.auto_upload and ftp_configured and job.status in ('done', 'partial') %}
+      {{ m.badge('pending', 'FTP: Antri') }}
+      {% elif not ftp_configured %}
+      <span class="badge-neutral"><i data-lucide="circle" class="w-3 h-3"></i> FTP: Tidak dikirim</span>
+      {% endif %}
     </div>
     <div class="flex items-center gap-2.5 flex-wrap">
       {% set has_errors = branches | selectattr('error') | list | length > 0 %}
@@ -28,6 +35,29 @@
       <span class="btn-secondary opacity-50 cursor-not-allowed" title="Aktif setelah minimal satu cabang selesai (E12)">
         <i data-lucide="download" class="w-3.5 h-3.5 text-muted"></i> Export Excel
       </span>
+      {% endif %}
+      {% if ftp_configured %}
+      {% if upload and upload.status == 'uploading' %}
+      <span class="btn-secondary opacity-50 cursor-not-allowed" title="Sedang mengirim ke server FTP">
+        <i data-lucide="loader-circle" class="w-3.5 h-3.5 text-muted animate-spin"></i> Mengirim…
+      </span>
+      {% elif not upload and done_count > 0 %}
+      <button type="button" class="btn-secondary" title="Kirim Excel job ini ke server FTP"
+        hx-post="/jobs/{{ job.id }}/upload" hx-target="#job-live" hx-swap="outerHTML">
+        <i data-lucide="upload-cloud" class="w-3.5 h-3.5 text-muted"></i> Kirim FTP
+      </button>
+      {% elif upload and upload.status in ('failed', 'done') and done_count > 0 %}
+      <button type="button" class="btn-secondary" title="Kirim ulang Excel ke server FTP"
+        hx-post="/jobs/{{ job.id }}/upload" hx-target="#job-live" hx-swap="outerHTML">
+        <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-muted"></i> Kirim ulang
+      </button>
+      {% endif %}
+      {% if job.auto_upload and not (upload and upload.status in ('uploading', 'done')) %}
+      <button type="button" class="btn-ghost px-3" title="Batalkan kirim otomatis job ini"
+        hx-post="/jobs/{{ job.id }}/upload-cancel" hx-target="#job-live" hx-swap="outerHTML">
+        <i data-lucide="x" class="w-3.5 h-3.5"></i> Jangan kirim
+      </button>
+      {% endif %}
       {% endif %}
       {% if can_retry_job %}
       <button type="button" class="btn-primary"
@@ -49,6 +79,23 @@
       <span class="font-semibold">Antri</span> — akun sedang dipakai job lain (E6) atau batas 2 job paralel tercapai (E7).
       Job mulai otomatis begitu slot tersedia; tidak perlu klik apa pun.
     </p>
+  </div>
+  {% endif %}
+
+  {% if upload and upload.status == 'failed' and upload.error %}
+  <div class="rounded-card border border-danger/30 bg-danger-bg px-5 py-3.5 flex items-start gap-3">
+    <i data-lucide="circle-alert" class="w-4 h-4 text-danger mt-0.5 shrink-0"></i>
+    <div class="text-[13px] text-ink leading-relaxed min-w-0">
+      <span class="font-semibold text-danger">Kirim FTP gagal</span>
+      {% set code = upload.error.split(']')[0][1:] if upload.error.startswith('[') else 'unknown' %}
+      <span class="font-mono text-[11px] font-semibold text-danger bg-danger-bg px-1.5 py-0.5 rounded">{{ code }}</span>
+      <span class="text-muted">{{ upload.error | redact }}</span>
+      {% if upload.next_retry_at %}
+      <span class="block mt-0.5 text-[12px] text-subtle">Coba ulang otomatis {{ upload.next_retry_at | local_dt }} (attempt {{ upload.attempts }}/5).</span>
+      {% else %}
+      <span class="block mt-0.5 text-[12px] text-subtle">Tidak dicoba ulang otomatis — perbaiki koneksi/kredensial lalu klik Kirim ulang.</span>
+      {% endif %}
+    </div>
   </div>
   {% endif %}
 

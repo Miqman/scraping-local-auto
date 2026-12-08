@@ -222,6 +222,14 @@
   padding-left: 0;
   padding-right: 0;
 }
+.sidebar-mini #sidebar-head {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
+.sidebar-mini #sidebar-brand {
+  gap: 0;
+}
 #sidebar .sidebar-icon-open { display: none; }
 #sidebar .sidebar-icon-close { display: block; }
 .sidebar-mini .sidebar-icon-open { display: block; }

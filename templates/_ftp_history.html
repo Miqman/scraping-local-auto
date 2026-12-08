@@ -1,0 +1,78 @@
+{% import "macros.html" as m %}
+<section id="ftp-history" class="card overflow-hidden"
+  hx-get="/partials/ftp-history" hx-trigger="refreshFtpHistory from:body" hx-target="this" hx-swap="outerHTML">
+  <div class="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3">
+    <div>
+      <div class="overline mb-1">Riwayat · 50 terakhir</div>
+      <h2 class="text-[16px] font-semibold text-ink">Riwayat kirim FTP</h2>
+    </div>
+    <button type="button" class="btn-ghost px-3" title="Muat ulang riwayat"
+      hx-get="/partials/ftp-history" hx-target="#ftp-history" hx-swap="outerHTML">
+      <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh
+    </button>
+  </div>
+  {% if uploads %}
+  <div class="overflow-x-auto [contain:paint]">
+    <table class="w-full text-left border-collapse">
+      <thead>
+        <tr class="border-b border-hairline bg-canvas/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">
+          <th class="py-3 pl-5 pr-4">Job</th>
+          <th class="py-3 px-4">Akun</th>
+          <th class="py-3 px-4">Status</th>
+          <th class="py-3 px-4">File remote</th>
+          <th class="py-3 px-4 text-right">Ukuran</th>
+          <th class="py-3 px-4 text-center">Attempt</th>
+          <th class="py-3 px-4">Diperbarui</th>
+          <th class="py-3 pl-4 pr-5">Error</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-hairline text-[13px]">
+        {% for u in uploads %}
+        <tr class="hover:bg-surface-hover transition-colors">
+          <td class="py-3.5 pl-5 pr-4 whitespace-nowrap">
+            <a href="/jobs/{{ u.job_id }}" class="font-semibold text-primary hover:underline tabular-nums">#{{ u.job_id }}</a>
+            <div class="text-[11px] text-subtle font-mono">{{ u.pos_code }} · {{ u.date_from }} → {{ u.date_to }}</div>
+          </td>
+          <td class="py-3.5 px-4">
+            <div class="text-[13px] font-medium text-ink">{{ u.account_label }}</div>
+            <div class="text-[11px] text-subtle font-mono">{{ u.account_username }}</div>
+          </td>
+          <td class="py-3.5 px-4">{{ m.badge(u.status, upload_label.get(u.status, u.status)) }}</td>
+          <td class="py-3.5 px-4">
+            {% if u.remote_path %}
+            {% set fname = u.remote_path.rsplit('/', 1)[-1] %}
+            {% set fdir = u.remote_path.rsplit('/', 1)[0] if '/' in u.remote_path else '' %}
+            <div class="w-[240px] space-y-0.5" title="{{ u.remote_path }}">
+              <div class="truncate font-mono text-[12px] text-ink">{{ fname }}</div>
+              <div class="truncate font-mono text-[11px] text-subtle">{{ fdir or '/' }}</div>
+            </div>
+            {% else %}<span class="text-subtle">—</span>{% endif %}
+          </td>
+          <td class="py-3.5 px-4 text-right tabular-nums text-muted whitespace-nowrap">
+            {% if u.size_bytes is not none %}{{ '{:,.1f}'.format(u.size_bytes / 1024) }} KB{% else %}—{% endif %}
+          </td>
+          <td class="py-3.5 px-4 text-center tabular-nums text-muted">{{ u.attempts }}</td>
+          <td class="py-3.5 px-4 tabular-nums text-muted whitespace-nowrap">{{ m.fmt_dt(u.updated_at) }}</td>
+          <td class="py-3.5 pl-4 pr-5 max-w-[280px]">
+            {% if u.error %}
+            {% set code = u.error.split(']')[0][1:] if u.error.startswith('[') else 'unknown' %}
+            <div class="flex items-start gap-2">
+              <span class="font-mono text-[11px] font-semibold text-danger bg-danger-bg px-1.5 py-0.5 rounded shrink-0">{{ code }}</span>
+              <span class="text-[12px] text-muted leading-snug line-clamp-2" title="{{ u.error | redact }}">{{ u.error | redact }}</span>
+            {% else %}<span class="text-subtle">—</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="py-12 px-6 text-center">
+    <div class="w-11 h-11 rounded-full bg-hairline-subtle text-muted flex items-center justify-center mx-auto mb-3">
+      <i data-lucide="upload-cloud" class="w-5 h-5"></i>
+    </div>
+    <h3 class="text-sm font-semibold text-ink">Belum ada riwayat kirim</h3>
+    <p class="text-[13px] text-muted mt-1">Upload otomatis/manual job muncul di sini setelah job selesai.</p>
+  </div>
+  {% endif %}
+</section>

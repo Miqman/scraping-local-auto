@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}FTP{% endblock %}
+{% block breadcrumb %}
+<a href="/" class="text-muted hover:text-ink transition-colors">Konfigurasi</a>
+<span class="text-hairline">/</span>
+<span class="font-semibold text-ink">FTP</span>
+{% endblock %}
+{% block content %}
+<div class="mb-6">
+  <div class="overline mb-1">Konfigurasi · Kirim Excel</div>
+  <h1 class="text-[28px] font-bold text-ink tracking-[-0.02em] leading-tight">FTP</h1>
+  <p class="mt-1.5 text-[14px] text-muted max-w-xl leading-relaxed">
+    Server tujuan upload Excel otomatis setelah job selesai (T26). Password write-only:
+    terenkripsi AES-256-GCM, tidak pernah ditampilkan ulang — kosongkan saat menyimpan bila tidak ingin mengubahnya.
+  </p>
+</div>
+
+<div class="grid lg:grid-cols-3 gap-6 items-start">
+  <div class="lg:col-span-2 space-y-6">
+    {% include "_ftp_config.html" %}
+  </div>
+
+  <aside class="card p-5 space-y-4">
+    <div class="overline">Cara kerja</div>
+    {% set steps = [
+      ('settings', 'Atur sekali', 'Host, port, username, password server FTP. Password terenkripsi AES-256-GCM, kunci di OS keychain.'),
+      ('upload-cloud', 'Kirim otomatis', 'Aktifkan per akun di tabel Akun Merchant, atau centang Kirim otomatis via FTP saat membuat job. Excel dikirim setelah job selesai.'),
+      ('folder', 'Folder tujuan', 'File masuk ke /{pos}/{username}/ di server (nama disanitasi), nama file sama dengan Export Excel.'),
+      ('rotate-ccw', 'Gagal? Retry otomatis', 'Gangguan jaringan dicoba ulang berkala (maks 5 attempt). Auth/FTP error berhenti sampai kirim ulang manual dari halaman job.')
+    ] %}
+    <ol class="space-y-3.5">
+      {% for icon, title, desc in steps %}
+      <li class="flex gap-3">
+        <span class="w-7 h-7 rounded-control bg-primary-subtle text-primary flex items-center justify-center shrink-0 mt-0.5">
+          <i data-lucide="{{ icon }}" class="w-3.5 h-3.5"></i>
+        </span>
+        <div>
+          <div class="text-[13px] font-semibold text-ink leading-snug">{{ title }}</div>
+          <p class="text-[12px] text-muted leading-relaxed mt-0.5">{{ desc }}</p>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    <div class="pt-3 border-t border-hairline text-[11px] text-subtle leading-relaxed">
+      Upload berjalan di latar belakang tanpa memakan slot scraping; job 0 transaksi tetap dikirim (Excel header-only).
+    </div>
+  </aside>
+</div>
+
+<div class="mt-6">
+  {% include "_ftp_history.html" %}
+</div>
+{% endblock %}

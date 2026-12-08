@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Swap respons 4xx tetap dilakukan (form error 422 pola rumah); toast error sudah via HX-Trigger -->
+  <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"4..","swap":true,"error":true},{"code":"5..","swap":false,"error":true}]}'>
   <title>{% block title %}Dashboard{% endblock %} · Scraping Lokal Otomatis</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563EB'/%3E%3Ctext x='16' y='22' font-size='14' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'%3ESL%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css?v=6">
@@ -17,8 +19,8 @@
 
   <!-- Sidebar 240px (PRD §7.1) -->
   <aside id="sidebar" class="fixed inset-y-0 left-0 z-40 w-60 bg-surface border-r border-hairline flex flex-col transition-all duration-200 ease-out -translate-x-full lg:translate-x-0 lg:static lg:shrink-0">
-    <div class="h-16 px-3 flex items-center justify-between shrink-0">
-      <a href="/" class="flex items-center gap-3 group">
+    <div id="sidebar-head" class="h-16 px-3 flex items-center justify-between shrink-0">
+      <a id="sidebar-brand" href="/" class="flex items-center gap-3 group">
         <div class="w-8 h-8 rounded-control bg-primary text-white font-bold text-sm flex items-center justify-center group-hover:bg-primary-hover transition-colors shrink-0">SL</div>
         <div class="leading-tight sidebar-label">
           <div class="text-sm font-bold text-ink tracking-tight">Scraping Lokal</div>
@@ -57,6 +59,11 @@
           <li>
             <a href="/schedules" title="Jadwal Otomatis" class="flex items-center gap-3 px-3 py-2 rounded-control text-[13px] font-medium transition-colors {% if active_page == 'schedules' %}bg-primary-subtle text-primary font-semibold{% else %}text-muted hover:text-ink hover:bg-surface-hover{% endif %}">
               <i data-lucide="calendar-clock" class="w-4 h-4 stroke-[1.75] shrink-0"></i><span class="sidebar-label">Jadwal Otomatis</span>
+            </a>
+          </li>
+          <li>
+            <a href="/ftp" title="FTP" class="flex items-center gap-3 px-3 py-2 rounded-control text-[13px] font-medium transition-colors {% if active_page == 'ftp' %}bg-primary-subtle text-primary font-semibold{% else %}text-muted hover:text-ink hover:bg-surface-hover{% endif %}">
+              <i data-lucide="upload-cloud" class="w-4 h-4 stroke-[1.75] shrink-0"></i><span class="sidebar-label">FTP</span>
             </a>
           </li>
           <li>

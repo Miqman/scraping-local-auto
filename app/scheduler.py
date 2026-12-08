@@ -93,7 +93,8 @@ class Scheduler:
             else:
                 d_from, d_to = yesterday, today  # job pertama akun: kemarin..hari ini
             branches = db.last_job_branches(aid)  # ulang pilihan cabang job terakhir; [] = auto-fetch semua
-            job_id = db.create_job(aid, s["pos_code"], d_from, d_to, branches)
+            job_id = db.create_job(aid, s["pos_code"], d_from, d_to, branches,
+                                   auto_upload=bool(s["ftp_auto"]))
             n += 1
             log.info("scheduler: job %s dibuat (akun %s %s, rentang %s..%s)",
                      job_id, aid, s["label"], d_from, d_to)

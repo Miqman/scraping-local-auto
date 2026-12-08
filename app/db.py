@@ -141,6 +141,25 @@ def init() -> None:
             c.execute("UPDATE job_branches SET trx_count=(SELECT COUNT(*) FROM transactions "
                       "WHERE job_branch_id=job_branches.id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_trx_account ON transactions(account_id)")
+        # T26: konfigurasi FTP (satu baris) + status upload per job (DB = sumber kebenaran)
+        c.execute("CREATE TABLE IF NOT EXISTS ftp_settings ("
+                  "id INTEGER PRIMARY KEY CHECK (id = 1),"
+                  "host TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 21,"
+                  "username TEXT NOT NULL DEFAULT '', password_enc BLOB,"
+                  "updated_at TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS job_uploads ("
+                  "job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,"
+                  "status TEXT NOT NULL DEFAULT 'pending',"
+                  "remote_path TEXT, size_bytes INTEGER,"
+                  "attempts INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT,"
+                  "error TEXT, uploaded_at TEXT, updated_at TEXT NOT NULL)")
+        # Migrasi idempoten: flag kirim otomatis per akun + override per job (opt-in)
+        acols = [r["name"] for r in c.execute("PRAGMA table_info(accounts)")]
+        if "ftp_auto" not in acols:
+            c.execute("ALTER TABLE accounts ADD COLUMN ftp_auto INTEGER NOT NULL DEFAULT 0")
+        jcols = [r["name"] for r in c.execute("PRAGMA table_info(jobs)")]
+        if "auto_upload" not in jcols:
+            c.execute("ALTER TABLE jobs ADD COLUMN auto_upload INTEGER NOT NULL DEFAULT 0")
 
 
 def recover_interrupted() -> int:
@@ -224,13 +243,14 @@ def delete_account(account_id: int) -> None:
 # ---------- jobs ----------
 
 def create_job(account_id: int, pos_code: str, date_from: str, date_to: str,
-               branches: list) -> int:
-    """branches: list (key, name); kosong = auto-fetch setelah login (PRD §6, E14)."""
+               branches: list, auto_upload: bool = False) -> int:
+    """branches: list (key, name); kosong = auto-fetch setelah login (PRD §6, E14).
+    auto_upload: kirim Excel ke FTP otomatis setelah job selesai (T26)."""
     ts = now()
     with conn() as c:
         cur = c.execute(
-            "INSERT INTO jobs(account_id,pos_code,date_from,date_to,status,created_at) VALUES(?,?,?,?, 'queued', ?)",
-            (account_id, pos_code, date_from, date_to, ts),
+            "INSERT INTO jobs(account_id,pos_code,date_from,date_to,status,auto_upload,created_at) VALUES(?,?,?,?, 'queued', ?, ?)",
+            (account_id, pos_code, date_from, date_to, int(auto_upload), ts),
         )
         job_id = cur.lastrowid
         for key, name in branches:
@@ -563,7 +583,7 @@ def list_schedules() -> list:
     """Semua akun + jadwalnya (LEFT JOIN; default nonaktif tiap 60 menit bila belum ada baris)."""
     with conn() as c:
         return c.execute(
-            "SELECT a.id AS account_id, a.label, a.pos_code, a.username,"
+            "SELECT a.id AS account_id, a.label, a.pos_code, a.username, a.ftp_auto,"
             " COALESCE(s.enabled, 0) AS enabled, COALESCE(s.interval_minutes, 60) AS interval_minutes,"
             " s.last_run_at"
             " FROM accounts a LEFT JOIN schedules s ON s.account_id = a.id"
@@ -645,3 +665,124 @@ def last_job_branches(account_id: int) -> list:
         return [(r["branch_key"], r["branch_name"]) for r in c.execute(
             "SELECT branch_key, branch_name FROM job_branches WHERE job_id=? ORDER BY id",
             (j["id"],)).fetchall()]
+
+
+# ---------- FTP (T26: upload otomatis Excel per job) ----------
+
+def get_ftp_settings():
+    with conn() as c:
+        return c.execute("SELECT * FROM ftp_settings WHERE id=1").fetchone()
+
+
+def set_ftp_settings(host: str, port: int, username: str,
+                     password_enc: Optional[bytes] = None) -> None:
+    """password_enc None = pertahankan password lama (write-only, pola akun)."""
+    ts = now()
+    with conn() as c:
+        old = c.execute("SELECT password_enc FROM ftp_settings WHERE id=1").fetchone()
+        enc = password_enc if password_enc is not None else (old["password_enc"] if old else None)
+        c.execute(
+            "INSERT INTO ftp_settings(id,host,port,username,password_enc,updated_at) VALUES(1,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET host=excluded.host, port=excluded.port,"
+            " username=excluded.username, password_enc=excluded.password_enc, updated_at=excluded.updated_at",
+            (host, port, username, enc, ts))
+
+
+def ftp_configured() -> bool:
+    with conn() as c:
+        return c.execute("SELECT 1 FROM ftp_settings WHERE id=1 AND host!='' "
+                         "AND password_enc IS NOT NULL").fetchone() is not None
+
+
+def set_account_ftp_auto(account_id: int, enabled: bool) -> None:
+    with conn() as c:
+        c.execute("UPDATE accounts SET ftp_auto=?, updated_at=? WHERE id=?",
+                  (int(enabled), now(), account_id))
+
+
+def set_job_auto_upload(job_id: int, enabled: bool) -> None:
+    with conn() as c:
+        c.execute("UPDATE jobs SET auto_upload=? WHERE id=?", (int(enabled), job_id))
+
+
+def get_upload(job_id: int):
+    with conn() as c:
+        return c.execute("SELECT * FROM job_uploads WHERE job_id=?", (job_id,)).fetchone()
+
+
+def request_upload(job_id: int) -> None:
+    """Kirim/kirim ulang manual: pending, reset attempt + backoff (abaikan flag auto)."""
+    ts = now()
+    with conn() as c:
+        c.execute("INSERT INTO job_uploads(job_id,status,updated_at) VALUES(?,'pending',?) "
+                  "ON CONFLICT(job_id) DO UPDATE SET status='pending', attempts=0,"
+                  " next_retry_at=NULL, error='', updated_at=excluded.updated_at "
+                  "WHERE job_uploads.status!='uploading'", (job_id, ts))
+
+
+def cancel_upload(job_id: int) -> None:
+    """Batalkan kirim otomatis yang belum mulai/tertunda; baris manual pending dibuang."""
+    with conn() as c:
+        c.execute("DELETE FROM job_uploads WHERE job_id=? AND status IN ('pending','failed')",
+                  (job_id,))
+
+
+def claim_upload(job_id: int) -> bool:
+    """Klaim slot upload (pending/failed/baru) -> uploading. False bila sudah dipegang."""
+    ts = now()
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO job_uploads(job_id,status,updated_at) VALUES(?,'uploading',?) "
+            "ON CONFLICT(job_id) DO UPDATE SET status='uploading', updated_at=excluded.updated_at "
+            "WHERE job_uploads.status!='uploading'", (job_id, ts))
+        return cur.rowcount > 0
+
+
+def finish_upload(job_id: int, ok: bool, remote_path: str = None, size_bytes: int = None,
+                  error: str = None, retry_at: str = None) -> None:
+    ts = now()
+    with conn() as c:
+        if ok:
+            c.execute("UPDATE job_uploads SET status='done', remote_path=?, size_bytes=?,"
+                      " error='', attempts=attempts+1, next_retry_at=NULL, uploaded_at=?,"
+                      " updated_at=? WHERE job_id=?",
+                      (remote_path, size_bytes, ts, ts, job_id))
+        else:
+            c.execute("UPDATE job_uploads SET status='failed', error=?, attempts=attempts+1,"
+                      " next_retry_at=?, updated_at=? WHERE job_id=?",
+                      (error, retry_at, ts, job_id))
+
+
+def upload_candidates(now_iso: str) -> list:
+    """Job terminal yang perlu dikirim: auto belum pernah, gagal retryable jatuh tempo,
+    manual pending, atau job selesai lagi setelah upload terakhir (partial -> done)."""
+    with conn() as c:
+        rows = c.execute(
+            "SELECT j.id FROM jobs j LEFT JOIN job_uploads u ON u.job_id=j.id "
+            "WHERE j.status IN ('done','partial') AND ("
+            " u.status='pending'"
+            " OR (j.auto_upload=1 AND u.job_id IS NULL)"
+            " OR (j.auto_upload=1 AND u.status='failed' AND u.attempts<5"
+            "     AND u.error NOT LIKE '[auth]%' AND u.error NOT LIKE '[ftp]%'"
+            "     AND (u.next_retry_at IS NULL OR u.next_retry_at<=?))"
+            " OR (j.auto_upload=1 AND u.status='done' AND j.finished_at>u.uploaded_at))",
+            (now_iso,)).fetchall()
+        return [r["id"] for r in rows]
+
+
+def reset_uploading() -> int:
+    """Upload terputus saat app mati -> pending (pola recover_interrupted E5)."""
+    with conn() as c:
+        cur = c.execute("UPDATE job_uploads SET status='pending', updated_at=? "
+                        "WHERE status='uploading'", (now(),))
+        return cur.rowcount
+
+
+def list_uploads(limit: int = 50) -> list:
+    with conn() as c:
+        return c.execute(
+            "SELECT u.*, j.pos_code, j.date_from, j.date_to, j.status AS job_status,"
+            " a.label AS account_label, a.username AS account_username"
+            " FROM job_uploads u JOIN jobs j ON j.id=u.job_id"
+            " JOIN accounts a ON a.id=j.account_id"
+            " ORDER BY u.updated_at DESC LIMIT ?", (limit,)).fetchall()

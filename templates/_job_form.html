@@ -93,6 +93,13 @@
       <p class="mt-1.5 text-[11px] text-subtle leading-snug">Input manual = fallback bila POS tidak punya API cabang / fetch gagal (E14).</p>
     </div>
 
+    <div id="ftp-auto"
+      hx-get="/partials/ftp-auto" hx-trigger="change from:#account-select"
+      hx-vals='js:{account_id: document.getElementById("account-select").value}'
+      hx-target="this" hx-swap="innerHTML">
+      {% include "_ftp_auto.html" %}
+    </div>
+
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-hairline">
       <p class="text-[12px] text-muted leading-snug flex items-center gap-2">
         <i data-lucide="info" class="w-3.5 h-3.5 shrink-0 text-subtle"></i>

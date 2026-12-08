@@ -12,14 +12,16 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import crawlers
-from . import crypto, db, demo_pos, export, plugins, security
+from . import crypto, db, demo_pos, export, ftp, plugins, security
 from .paths import STATIC_DIR, TEMPLATES_DIR, profile_dir
 from .runner import MAX_ATTEMPTS, Runner
 from .scheduler import MIN_INTERVAL, Scheduler
+from .uploader import Uploader
 
 log = logging.getLogger("sla")
 runner = Runner()
 scheduler = Scheduler()
+uploader = Uploader()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["pos_registry"] = crawlers.REGISTRY
 templates.env.globals["app_version"] = "M0 · v0.1.0"
@@ -39,6 +41,7 @@ def _local_dt(iso: str) -> str:
 
 
 templates.env.filters["local_dt"] = _local_dt
+templates.env.filters["redact"] = crypto.redact  # S2: error tampil tersanitasi
 
 JOB_LABEL = {"queued": "Antri", "running": "Berjalan", "waiting_user": "Menunggu User",
              "done": "Selesai", "partial": "Parsial", "failed": "Gagal"}
@@ -101,8 +104,10 @@ async def lifespan(app: FastAPI):
     plugins.load_all()  # POS import (data/plugins) aktif lagi tanpa update aplikasi
     await runner.start()
     await scheduler.start()
+    await uploader.start()
     yield
     await scheduler.stop()
+    await uploader.stop()
     await runner.stop()
 
 
@@ -179,6 +184,9 @@ def _job_form_ctx(request: Request, **kw):
             "selected_pos": selected_pos, "selected_account_id": sel_acc,
             "known": db.known_branches(sel_acc) if sel_acc else [],
             "default_from": default_from, "default_to": default_to,
+            "ftp_configured": db.ftp_configured(),
+            "ftp_auto_default": bool(account["ftp_auto"]) if account is not None else False,
+            "ftp_remote_dir": ftp.remote_dir(selected_pos, account["username"]) if account is not None else "",
             "active_page": "new-job"}
     base.update(kw)
     return base
@@ -187,6 +195,17 @@ def _job_form_ctx(request: Request, **kw):
 @app.get("/jobs/new", response_class=HTMLResponse)
 def job_new(request: Request):
     return render(request, "job_new.html", **_job_form_ctx(request))
+
+
+@app.get("/partials/ftp-auto", response_class=HTMLResponse)
+def ftp_auto_partial(request: Request, account_id: int = 0):
+    """Checkbox kirim FTP utk akun terpilih — di-refresh saat akun berubah (pola branch-candidates)."""
+    account = db.get_account(account_id) if account_id else None
+    return render(request, "_ftp_auto.html",
+                  ftp_configured=db.ftp_configured(),
+                  ftp_auto_default=bool(account["ftp_auto"]) if account is not None else False,
+                  ftp_remote_dir=ftp.remote_dir(account["pos_code"], account["username"])
+                  if account is not None else "")
 
 
 @app.get("/partials/account-options", response_class=HTMLResponse)
@@ -224,6 +243,7 @@ async def create_job(request: Request):
     date_from = str(form.get("date_from", ""))
     date_to = str(form.get("date_to", ""))
     raw_branches = form.getlist("branches")
+    auto_upload = form.get("auto_upload") == "1"
     account = db.get_account(account_id)
     error = None
     if account is None:
@@ -241,16 +261,18 @@ async def create_job(request: Request):
             error = "Rentang tanggal tidak valid."
     if error:
         form_state = {"account_id": account_id, "date_from": date_from,
-                      "date_to": date_to, "branches": raw_branches}
+                      "date_to": date_to, "branches": raw_branches,
+                      "auto_upload": "1" if auto_upload else ""}
         return render(request, "_job_form.html", status_code=422,
-                      error=error, form=form_state, **_job_form_ctx(request, form=form_state))
+                      error=error, **_job_form_ctx(request, form=form_state))
     branches = []
     for raw in raw_branches:
         if "|" in str(raw):
             k, n = str(raw).split("|", 1)
             if k.strip():
                 branches.append((k.strip(), n.strip() or k.strip()))
-    job_id = db.create_job(account_id, account["pos_code"], date_from, date_to, branches)
+    job_id = db.create_job(account_id, account["pos_code"], date_from, date_to, branches,
+                           auto_upload=auto_upload)
     resp = PlainTextResponse("", status_code=200)
     resp.headers["HX-Redirect"] = f"/jobs/{job_id}"
     return resp
@@ -273,6 +295,9 @@ def _live_ctx(request: Request, job_id: int, preview_page: int = 1):
             "preview": db.preview_transactions(job_id, page=preview_page),
             "trx_total": db.count_transactions(job_id),
             "active": job["status"] in ("queued", "running", "waiting_user"),
+            "upload": db.get_upload(job_id),
+            "ftp_configured": db.ftp_configured(),
+            "ftp_remote_dir": ftp.remote_dir(job["pos_code"], job["account_username"]),
             "active_page": "dashboard"}
 
 
@@ -529,6 +554,138 @@ def delete_account(request: Request, account_id: int):
     hx_trigger(headers, {"toast": {"msg": "Akun + profil browser dihapus", "kind": "success"},
                          "closeModal": True, "refreshAccounts": True, "refreshSchedules": True})
     return PlainTextResponse("", status_code=204, headers=headers)
+
+
+# ================= FTP (T26: kirim Excel otomatis) =================
+
+FTP_DEFAULT_HOST = "149.129.237.207"
+FTP_DEFAULT_PORT = 21
+FTP_DEFAULT_USER = "local-scraping"
+UPLOAD_LABEL = {"pending": "Antri", "uploading": "Mengirim", "done": "Terkirim", "failed": "Gagal"}
+templates.env.globals["upload_label"] = UPLOAD_LABEL
+
+
+def _ftp_ctx(**kw):
+    settings = db.get_ftp_settings()
+    base = {"ftp_host": settings["host"] if settings else FTP_DEFAULT_HOST,
+            "ftp_port": settings["port"] if settings else FTP_DEFAULT_PORT,
+            "ftp_username": settings["username"] if settings else FTP_DEFAULT_USER,
+            "ftp_has_password": bool(settings and settings["password_enc"]),
+            "ftp_configured": db.ftp_configured(),
+            "uploads": db.list_uploads(),
+            "active_page": "ftp"}
+    base.update(kw)
+    return base
+
+
+@app.get("/ftp", response_class=HTMLResponse)
+def ftp_page(request: Request):
+    return render(request, "ftp.html", **_ftp_ctx())
+
+
+def _ftp_form_values(form):
+    """Nilai form (host/port/username/password) dengan fallback settings tersimpan."""
+    settings = db.get_ftp_settings()
+    host = str(form.get("host") or "").strip() or (settings["host"] if settings else FTP_DEFAULT_HOST)
+    username = str(form.get("username") or "").strip() or (settings["username"] if settings else FTP_DEFAULT_USER)
+    port_raw = str(form.get("port") or "").strip()
+    try:
+        port = int(port_raw) if port_raw else (settings["port"] if settings else FTP_DEFAULT_PORT)
+    except ValueError:
+        port = 0
+    password = str(form.get("password") or "")
+    if not password and settings and settings["password_enc"]:
+        password = crypto.decrypt(settings["password_enc"])
+    return host, port, username, password
+
+
+@app.post("/ftp", response_class=HTMLResponse)
+async def save_ftp(request: Request):
+    form = await request.form()
+    host, port, username, password = _ftp_form_values(form)
+    headers = {}
+    if not host:
+        hx_trigger(headers, {"toast": {"msg": "Host FTP wajib diisi", "kind": "error"}})
+        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    if not 1 <= port <= 65535:
+        hx_trigger(headers, {"toast": {"msg": "Port FTP harus 1–65535", "kind": "error"}})
+        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    enc = crypto.encrypt(password) if password else None  # kosong = pertahankan password lama
+    db.set_ftp_settings(host, port, username, enc)
+    hx_trigger(headers, {"toast": {"msg": "Koneksi FTP tersimpan" +
+                                   (" (password baru terenkripsi)" if password else ""),
+                                   "kind": "success"}, "refreshFtpHistory": True})
+    return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+
+
+@app.post("/ftp/test", response_class=HTMLResponse)
+async def test_ftp(request: Request):
+    form = await request.form()
+    host, port, username, password = _ftp_form_values(form)
+    headers = {}
+    if not host or not 1 <= port <= 65535:
+        hx_trigger(headers, {"toast": {"msg": "Isi host dan port (1–65535) dulu", "kind": "error"}})
+        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    if not password:
+        hx_trigger(headers, {"toast": {"msg": "Password FTP belum diisi — tes butuh kredensial lengkap",
+                                       "kind": "error"}})
+        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    try:
+        ftp.test_connection(host, port, username, password)  # tidak menyimpan apa pun
+        hx_trigger(headers, {"toast": {"msg": f"Tes koneksi OK — {host}:{port} sebagai {username}",
+                                       "kind": "success"}})
+    except ftp.FtpError as exc:
+        hx_trigger(headers, {"toast": {"msg": crypto.redact(f"Tes koneksi gagal [{exc.code}] {exc.message}"),
+                                       "kind": "error"}})
+    except Exception as exc:
+        hx_trigger(headers, {"toast": {"msg": crypto.redact_exc(exc), "kind": "error"}})
+    return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+
+
+@app.get("/partials/ftp-history", response_class=HTMLResponse)
+def ftp_history_partial(request: Request):
+    return render(request, "_ftp_history.html", uploads=db.list_uploads())
+
+
+@app.post("/accounts/{account_id}/ftp-auto", response_class=HTMLResponse)
+async def toggle_account_ftp_auto(request: Request, account_id: int):
+    account = db.get_account(account_id)
+    if account is None:
+        raise HTTPException(404)
+    form = await request.form()
+    enabled = form.get("enabled") == "1"
+    db.set_account_ftp_auto(account_id, enabled)
+    headers = {}
+    hx_trigger(headers, {"toast": {"msg": f"Kirim otomatis {'diaktifkan' if enabled else 'dinonaktifkan'} "
+                                          f"untuk {account['label']}", "kind": "success"},
+                         "refreshAccounts": True})
+    return render(request, "_accounts_table.html", accounts=db.list_accounts(), headers=headers)
+
+
+@app.post("/jobs/{job_id}/upload", response_class=HTMLResponse)
+def upload_job(request: Request, job_id: int):
+    if db.get_job(job_id) is None:
+        raise HTTPException(404)
+    headers = {}
+    if not any(b["status"] == "done" for b in db.get_branches(job_id)):
+        hx_trigger(headers, {"toast": {"msg": "Kirim FTP aktif setelah minimal satu cabang selesai",
+                                       "kind": "error"}})
+        return render(request, "_job_live.html", status_code=409, headers=headers,
+                      **_live_ctx(request, job_id))
+    db.request_upload(job_id)
+    hx_trigger(headers, {"toast": {"msg": "Upload dijadwalkan", "kind": "success"}})
+    return render(request, "_job_live.html", headers=headers, **_live_ctx(request, job_id))
+
+
+@app.post("/jobs/{job_id}/upload-cancel", response_class=HTMLResponse)
+def cancel_job_upload(request: Request, job_id: int):
+    if db.get_job(job_id) is None:
+        raise HTTPException(404)
+    db.set_job_auto_upload(job_id, False)
+    db.cancel_upload(job_id)
+    headers = {}
+    hx_trigger(headers, {"toast": {"msg": "Kirim FTP dibatalkan untuk job ini", "kind": "success"}})
+    return render(request, "_job_live.html", headers=headers, **_live_ctx(request, job_id))
 
 
 # ================= Import POS (plugin manual) =================
