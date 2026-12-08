@@ -65,7 +65,9 @@ Gate login muncul sekali per profil browser; selesaikan checkbox di browser scra
 
 Env knob dev: `SLA_PORT` (default 8765), `SLA_GATE_TIMEOUT_SECONDS` (default 600 = 10 menit sesuai E1;
 acceptance memakai 8), `SLA_DATA_DIR`, `SLA_HEADLESS` (`1` = scraper tanpa jendela browser; dev default
-headed agar captcha bisa diselesaikan, build exe/Electron otomatis headless).
+headed agar captcha bisa diselesaikan, build exe/Electron otomatis headless), `SLA_MAX_PARALLEL` (default 2 =
+job/browser Camoufox bersamaan; bisa diubah langsung di halaman Jadwal Otomatis 1–10 tanpa restart, env ini
+meng-override setting UI; tiap browser ~300-600 MB RAM).
 
 ## SiberPOS (target produksi)
 
@@ -179,7 +181,8 @@ npm run dist:win                         # -> dist/Scraping Lokal Otomatis Setup
 2. Daftarkan `PosMeta(...)` di `crawlers/__init__.py` (`available=True` bila sudah teruji).
 3. Selector yang hilang harus disebut di pesan `ui_changed` — itu laporan ke developer pusat (E15).
 
-Runner mengurus sisanya: antrian per akun (E6), maks 2 paralel (E7), attempt ≤3 + re-login ≤2 (E3/S7),
+Runner mengurus sisanya: antrian per akun (E6) — job antri akun sama dilanjutkan di sesi browser yang sama tanpa
+login ulang, maks `SLA_MAX_PARALLEL` paralel (E7, default 2), attempt ≤3 + re-login ≤2 (E3/S7),
 pause/resume captcha (W2), commit per cabang + dedup per akun lintas job (W3/E10), recovery restart (E5).
 
 ## Import POS (plugin manual, tanpa update aplikasi)
@@ -228,7 +231,7 @@ Tidak ada request eksternal: distribusi file tetap manual (PRD §11 utuh). Hapus
 |---|---|
 | Banner kuning "OS keychain tidak tersedia" | E16 normal di Linux minimal; keyfile 0600 dipakai. Pasang libsecret/gnome-keyring bila ingin keychain. |
 | Job `failed [interrupted]` setelah restart | E5 by design — klik **Retry** per cabang; data cabang selesai tetap utuh. |
-| Job lama `antri` | E6 akun sama sedang dipakai, atau E7 sudah 2 job paralel. Tunggu atau pakai akun lain. |
+| Job lama `antri` | E6 akun sama sedang dipakai, atau E7 sudah `SLA_MAX_PARALLEL` (default 2) job paralel. Tunggu atau pakai akun lain. |
 | Cabang `[auth]` | Password merchant berubah — edit akun (password write-only), lalu retry manual. Tidak ada auto-retry agar akun tidak lockout (S7). |
 | Cabang `[ui_changed]` | Website POS berubah — **Salin detail error** (redacted) dan kirim ke developer pusat. |
 | Browser tidak terbuka | Jalankan `python -m camoufox fetch` (Camoufox wajib; tak ada fallback Chromium). |

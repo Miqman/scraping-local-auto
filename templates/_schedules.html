@@ -1,33 +1,61 @@
-<section id="schedules-card" class="card overflow-hidden"
+<section id="schedules-card" class="card"
   hx-get="/partials/schedules" hx-trigger="refreshSchedules from:body" hx-target="this" hx-swap="outerHTML"
   hx-vals='js:{q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'>
-  <div class="px-5 py-4 border-b border-hairline">
-    <div class="overline mb-1">Otomasi · Per Akun</div>
-    <h2 class="text-[16px] font-semibold text-ink">Jadwal otomatis</h2>
-    <p class="mt-1 text-[13px] text-muted leading-relaxed max-w-2xl">
-      Toggle sekali klik per akun, per POS, atau semua merchant; interval menit (minimal 1) bisa diedit inline — otomatis menarik <span class="font-medium text-ink">kemarin &amp; hari ini terpisah per 1 tanggal</span> (1 file per hari) dan <span class="font-medium text-ink">otomatis kirim ke FTP</span> bila FTP terkonfigurasi (untuk tanggal lain gunakan Job Baru manual).
-      Hanya berjalan saat aplikasi terbuka, tanpa backfill; bila terlewat, dijalankan sekali saat aplikasi dibuka (catch-up).
-      Cabang jadwal bisa diatur terpisah per akun tanpa terganggu run manual.
-    </p>
+  <div class="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3">
+    <div>
+      <div class="overline mb-1">Otomasi · Per Akun</div>
+      <div class="flex items-center gap-1.5">
+        <h2 class="text-[16px] font-semibold text-ink">Jadwal otomatis</h2>
+        <div class="relative inline-flex items-center group">
+          <button type="button" aria-label="Penjelasan jadwal otomatis"
+            class="w-5 h-5 rounded-full text-subtle hover:text-ink hover:bg-hairline-subtle inline-flex items-center justify-center transition-colors cursor-help">
+            <i data-lucide="help-circle" class="w-4 h-4"></i>
+          </button>
+          <div role="tooltip"
+            class="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-2 z-30 w-80 sm:w-96 p-3.5 rounded-card border border-hairline bg-surface shadow-modal text-[12px] text-muted leading-relaxed pointer-events-none">
+            Toggle sekali klik per akun, per POS, atau semua merchant; interval menit (minimal 1) bisa diatur satuan maupun massal — otomatis menarik <span class="font-medium text-ink">kemarin &amp; hari ini terpisah per 1 tanggal</span> (1 file per hari) dan <span class="font-medium text-ink">otomatis kirim ke FTP</span> bila FTP terkonfigurasi (untuk tanggal lain gunakan Job Baru manual). Hanya berjalan saat aplikasi terbuka, tanpa backfill; bila terlewat, dijalankan sekali saat aplikasi dibuka (catch-up). Cabang jadwal bisa diatur terpisah per akun tanpa terganggu run manual.
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
   <div class="px-5 py-3 border-b border-hairline flex flex-wrap items-center gap-3">
-    <div id="sched-search" hx-preserve class="relative flex-1 sm:flex-initial">
-      <i data-lucide="search" class="w-4 h-4 text-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-      <input id="sched-q" name="q" type="text" value="{{ q }}" placeholder="Cari akun, username, atau POS…"
-        class="control w-full sm:w-72 pl-9 pr-3" aria-label="Cari akun, username, atau POS"
-        hx-get="/partials/schedules" hx-trigger="keyup changed delay:300ms"
-        hx-target="#schedules-card" hx-swap="outerHTML"
-        hx-vals='js:{q: document.getElementById("sched-q").value}'>
-    </div>
     {% set all_enabled = schedules | length > 0 and (schedules | selectattr('enabled') | list | length == schedules | length) %}
+    {% set all_intervals = schedules | map(attribute='interval_minutes') | unique | list %}
     <label class="flex items-center gap-2 cursor-pointer text-[13px] text-muted">
       <input type="checkbox" id="bulk-all" class="toggle" {% if all_enabled %}checked{% endif %}
         aria-label="Jadwal semua merchant"
         hx-post="/schedules/bulk" hx-confirm="Ubah status jadwal SEMUA merchant?"
-        hx-vals='js:{scope: "all", enabled: document.getElementById("bulk-all").checked ? "1" : "0"}'
+        hx-vals='js:{scope: "all", enabled: document.getElementById("bulk-all").checked ? "1" : "0", q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
         hx-target="#schedules-card" hx-swap="outerHTML">
       Semua merchant
     </label>
+    {% if schedules %}
+    <div class="flex items-center gap-1.5 text-[13px] text-muted" title="Ubah interval menit untuk semua merchant sekaligus (status aktif/nonaktif masing-masing tetap)">
+      <input type="number" id="bulk-interval-all" min="1" step="1" value="{{ all_intervals[0] if all_intervals else 60 }}"
+        class="control w-[78px] px-2 tabular-nums" aria-label="Interval semua merchant (menit)">
+      <span class="text-[11px] text-subtle">menit</span>
+      <button type="button" class="btn-secondary h-8 px-2.5 text-xs shrink-0"
+        hx-post="/schedules/bulk" hx-confirm="Terapkan interval menit ini ke SEMUA merchant?"
+        hx-vals='js:{scope: "all", interval_minutes: document.getElementById("bulk-interval-all").value, q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
+        hx-target="#schedules-card" hx-swap="outerHTML">
+        Terapkan semua
+      </button>
+    </div>
+    {% endif %}
+    <span class="flex-1"></span>
+    <div class="flex items-center gap-2 text-[13px] text-muted" title="Jumlah browser Camoufox yang jalan bersamaan (~300–600 MB RAM per browser)">
+      <label for="max-parallel" class="whitespace-nowrap">Maks paralel</label>
+      <input type="number" id="max-parallel" name="max_parallel" min="1" max="{{ max_parallel_limit }}" step="1"
+        value="{{ max_parallel }}" {% if max_parallel_env %}disabled{% endif %}
+        class="control w-[90px] px-2 tabular-nums" aria-label="Maks scraping bersamaan"
+        hx-post="/schedules/parallel" hx-trigger="change"
+        hx-vals='js:{q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
+        hx-target="#schedules-card" hx-swap="outerHTML">
+      <span class="text-[11px] text-subtle whitespace-nowrap">
+        {% if max_parallel_env %}dikunci env{% else %}browser (1–{{ max_parallel_limit }}, ~400MB/browser){% endif %}
+      </span>
+    </div>
   </div>
   {% if schedules %}
   <div class="divide-y divide-hairline">
@@ -42,12 +70,24 @@
         <span class="text-[11px] text-warning">crawler belum tersedia — dilewati scheduler</span>
         {% endif %}
         <span class="flex-1"></span>
+        {% set pos_intervals = rows | map(attribute='interval_minutes') | unique | list %}
+        <div class="flex items-center gap-1.5 shrink-0" onclick="event.stopPropagation()" title="Ubah interval menit semua akun {{ p.name }}">
+          <input type="number" id="pos-interval-{{ p.code }}" min="1" step="1" value="{{ pos_intervals[0] }}"
+            class="control w-[72px] h-7 px-2 text-[12px] tabular-nums" aria-label="Interval semua akun {{ p.name }}">
+          <span class="text-[11px] text-subtle">m</span>
+          <button type="button" class="h-7 px-2 rounded-control border border-hairline text-[11px] font-medium text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+            hx-post="/schedules/bulk"
+            hx-vals='js:{scope: "{{ p.code }}", interval_minutes: document.getElementById("pos-interval-{{ p.code }}").value, q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
+            hx-target="#schedules-card" hx-swap="outerHTML">
+            Set
+          </button>
+        </div>
         <label class="flex items-center cursor-pointer shrink-0" onclick="event.stopPropagation()" title="Jadwal semua akun {{ p.name }}">
           <input type="checkbox" id="pos-toggle-{{ p.code }}" class="toggle"
             {% if rows | selectattr('enabled') | list | length == rows | length %}checked{% endif %}
             aria-label="Jadwal semua akun {{ p.name }}"
             hx-post="/schedules/bulk"
-            hx-vals='js:{scope: "{{ p.code }}", enabled: document.getElementById("pos-toggle-{{ p.code }}").checked ? "1" : "0"}'
+            hx-vals='js:{scope: "{{ p.code }}", enabled: document.getElementById("pos-toggle-{{ p.code }}").checked ? "1" : "0", q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
             hx-target="#schedules-card" hx-swap="outerHTML">
         </label>
         <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-subtle shrink-0"></i>
@@ -75,13 +115,13 @@
                     <input type="checkbox" id="toggle-{{ s.account_id }}" class="toggle" {% if s.enabled %}checked{% endif %}
                       aria-label="Jadwal {{ s.label }}"
                       hx-post="/accounts/{{ s.account_id }}/schedule"
-                      hx-vals='js:{enabled: document.getElementById("toggle-{{ s.account_id }}").checked ? "1" : "0", interval_minutes: document.getElementById("interval-{{ s.account_id }}").value, open_pos: "{{ p.code }}"}'
+                      hx-vals='js:{enabled: document.getElementById("toggle-{{ s.account_id }}").checked ? "1" : "0", interval_minutes: document.getElementById("interval-{{ s.account_id }}").value, open_pos: "{{ p.code }}", q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
                       hx-target="#schedules-card" hx-swap="outerHTML">
                   </label>
                   <input type="number" id="interval-{{ s.account_id }}" min="1" step="1" value="{{ s.interval_minutes }}" required
                     class="control w-[90px] px-2 tabular-nums" aria-label="Interval menit {{ s.label }}"
                     hx-post="/accounts/{{ s.account_id }}/schedule" hx-trigger="change"
-                    hx-vals='js:{enabled: document.getElementById("toggle-{{ s.account_id }}").checked ? "1" : "0", interval_minutes: document.getElementById("interval-{{ s.account_id }}").value, open_pos: "{{ p.code }}"}'
+                    hx-vals='js:{enabled: document.getElementById("toggle-{{ s.account_id }}").checked ? "1" : "0", interval_minutes: document.getElementById("interval-{{ s.account_id }}").value, open_pos: "{{ p.code }}", q: document.getElementById("sched-q") ? document.getElementById("sched-q").value : ""}'
                     hx-target="#schedules-card" hx-swap="outerHTML">
                   <span class="text-[11px] text-subtle">menit</span>
                 </div>
@@ -119,7 +159,7 @@
     {% endfor %}
   </div>
   <p class="px-5 py-3 text-[11px] text-subtle border-t border-hairline">
-    Maks 2 job paralel &amp; antrian per akun tetap berlaku (E6/E7). Akun dengan job aktif, gagal auth, atau menunggu pilihan cabang dilewati scheduler
+    Maks {{ max_parallel }} job paralel &amp; antrian per akun tetap berlaku (E6/E7). Akun dengan job aktif, gagal auth, atau menunggu pilihan cabang dilewati scheduler
     sampai selesai / dipilih.
   </p>
   {% elif q %}

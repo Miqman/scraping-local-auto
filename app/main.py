@@ -15,9 +15,9 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
 import crawlers
-from . import crypto, db, demo_pos, export, ftp, plugins, security
+from . import browser, crypto, db, demo_pos, export, ftp, plugins, security
 from .paths import STATIC_DIR, TEMPLATES_DIR, profile_dir
-from .runner import MAX_ATTEMPTS, Runner
+from .runner import ENV_PARALLEL, MAX_ATTEMPTS, MAX_PARALLEL_LIMIT, Runner, get_max_parallel
 from .scheduler import MIN_INTERVAL, Scheduler
 from .uploader import Uploader
 
@@ -27,7 +27,7 @@ scheduler = Scheduler()
 uploader = Uploader()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["pos_registry"] = crawlers.REGISTRY
-templates.env.globals["app_version"] = "M0 · v0.1.0"
+templates.env.globals["app_version"] = "v0.2.0"
 
 
 def _local_dt(iso: str) -> str:
@@ -104,6 +104,9 @@ async def lifespan(app: FastAPI):
     p = db.purge_old_jobs()
     if p:
         log.info("retensi E18: %d job >%d hari dihapus", p, db.RETENTION_DAYS)
+    freed = browser.trim_all_profiles()
+    if freed >= 1024 * 1024:
+        log.info("profil browser: %.1f MB cache/ekstensi dibersihkan", freed / (1024 * 1024))
     _seed_demo()
     plugins.load_all()  # POS import (data/plugins) aktif lagi tanpa update aplikasi
     await runner.start()
@@ -484,11 +487,20 @@ def _filter_schedules(rows, q: str):
             or q in s["pos_code"].lower()]
 
 
+def _sched_ctx(schedules, open_pos: str = "", q: str = "") -> dict:
+    return {
+        "schedules": schedules, "open_pos": open_pos, "q": q,
+        "max_parallel": get_max_parallel(),
+        "max_parallel_limit": MAX_PARALLEL_LIMIT,
+        "max_parallel_env": bool(ENV_PARALLEL),
+    }
+
+
 @app.get("/schedules", response_class=HTMLResponse)
 def schedules_page(request: Request):
     q = request.query_params.get("q", "")
-    return render(request, "schedules.html", schedules=_filter_schedules(db.list_schedules(), q),
-                  open_pos="", q=q, active_page="schedules")
+    return render(request, "schedules.html", active_page="schedules",
+                  **_sched_ctx(_filter_schedules(db.list_schedules(), q), q=q))
 
 
 @app.get("/partials/accounts", response_class=HTMLResponse)
@@ -501,25 +513,69 @@ def accounts_partial(request: Request):
 @app.get("/partials/schedules", response_class=HTMLResponse)
 def schedules_partial(request: Request):
     q = request.query_params.get("q", "")
-    return render(request, "_schedules.html", schedules=_filter_schedules(db.list_schedules(), q),
-                  open_pos="", q=q)
+    return render(request, "_schedules.html",
+                  **_sched_ctx(_filter_schedules(db.list_schedules(), q), q=q))
+
+
+@app.post("/schedules/parallel", response_class=HTMLResponse)
+async def save_max_parallel(request: Request):
+    form = await request.form()
+    q = str(form.get("q", "") or "")
+    headers = {}
+    if ENV_PARALLEL:
+        hx_trigger(headers, {"toast": {"msg": f"Dikunci env SLA_MAX_PARALLEL={get_max_parallel()}", "kind": "error"}})
+        return render(request, "_schedules.html", headers=headers,
+                      **_sched_ctx(_filter_schedules(db.list_schedules(), q), q=q))
+    try:
+        val = int(str(form.get("max_parallel", "")).strip())
+    except ValueError:
+        val = 0
+    if not 1 <= val <= MAX_PARALLEL_LIMIT:
+        hx_trigger(headers, {"toast": {"msg": f"Maks paralel harus 1–{MAX_PARALLEL_LIMIT}", "kind": "error"}})
+        return PlainTextResponse("", status_code=422, headers=headers)
+    db.set_setting("max_parallel", str(val))
+    hx_trigger(headers, {"toast": {"msg": f"Maks scraping bersamaan diubah ke {val} browser (berlaku langsung)",
+                                   "kind": "success"}})
+    return render(request, "_schedules.html", headers=headers,
+                  **_sched_ctx(_filter_schedules(db.list_schedules(), q), q=q))
 
 
 @app.post("/schedules/bulk", response_class=HTMLResponse)
 async def bulk_schedule(request: Request):
     form = await request.form()
     scope = str(form.get("scope", "all")).strip()
-    enabled = form.get("enabled") == "1"
+    q = str(form.get("q", "") or "")
+    enabled_raw = form.get("enabled")
+    enabled = None if enabled_raw is None or str(enabled_raw).strip() == "" else (str(enabled_raw) == "1")
+    interval_raw = form.get("interval_minutes")
+    interval = None
     headers = {}
+    if interval_raw is not None and str(interval_raw).strip() != "":
+        try:
+            interval = int(str(interval_raw).strip())
+        except ValueError:
+            interval = 0
+        if interval < MIN_INTERVAL:
+            hx_trigger(headers, {"toast": {"msg": "Interval minimal 1 menit", "kind": "error"}})
+            return PlainTextResponse("", status_code=422, headers=headers)
+    if enabled is None and interval is None:
+        hx_trigger(headers, {"toast": {"msg": "Tidak ada perubahan jadwal", "kind": "error"}})
+        return PlainTextResponse("", status_code=422, headers=headers)
     pos_code = None if scope == "all" else scope
     if pos_code is not None and pos_code not in crawlers.BY_CODE:
         hx_trigger(headers, {"toast": {"msg": f"POS {scope} tidak dikenal", "kind": "error"}})
         return PlainTextResponse("", status_code=422, headers=headers)
-    n = db.bulk_set_schedule(enabled, pos_code)
+    n = db.bulk_set_schedule(enabled=enabled, pos_code=pos_code, interval_minutes=interval)
     label = "semua merchant" if pos_code is None else crawlers.BY_CODE[pos_code].name
-    hx_trigger(headers, {"toast": {"msg": f"Jadwal {label} {'diaktifkan' if enabled else 'dinonaktifkan'} ({n} akun)",
-                                   "kind": "success"}, "refreshSchedules": True})
-    return render(request, "_schedules.html", schedules=db.list_schedules(), open_pos=pos_code or "", q="", headers=headers)
+    if enabled is not None and interval is not None:
+        msg = f"Jadwal {label} {'diaktifkan' if enabled else 'dinonaktifkan'} · tiap {interval} menit ({n} akun)"
+    elif interval is not None:
+        msg = f"Interval {label} diubah ke {interval} menit ({n} akun)"
+    else:
+        msg = f"Jadwal {label} {'diaktifkan' if enabled else 'dinonaktifkan'} ({n} akun)"
+    hx_trigger(headers, {"toast": {"msg": msg, "kind": "success"}})
+    return render(request, "_schedules.html", headers=headers,
+                  **_sched_ctx(_filter_schedules(db.list_schedules(), q), open_pos=pos_code or "", q=q))
 
 
 @app.post("/accounts/{account_id}/schedule", response_class=HTMLResponse)
@@ -528,6 +584,7 @@ async def save_schedule(request: Request, account_id: int):
     if account is None:
         raise HTTPException(404)
     form = await request.form()
+    q = str(form.get("q", "") or "")
     try:
         interval = int(str(form.get("interval_minutes", "")).strip())
     except ValueError:
@@ -540,9 +597,9 @@ async def save_schedule(request: Request, account_id: int):
         return PlainTextResponse("", status_code=422, headers=headers)
     db.upsert_schedule(account_id, enabled, interval)
     hx_trigger(headers, {"toast": {"msg": f"Jadwal {'diaktifkan' if enabled else 'dinonaktifkan'} — tiap {interval} menit, per tanggal (kemarin & hari ini) + auto FTP",
-                                   "kind": "success"}, "refreshSchedules": True})
-    return render(request, "_schedules.html", schedules=db.list_schedules(),
-                  open_pos=open_pos or account["pos_code"], q="", headers=headers)
+                                   "kind": "success"}})
+    return render(request, "_schedules.html", headers=headers,
+                  **_sched_ctx(_filter_schedules(db.list_schedules(), q), open_pos=open_pos or account["pos_code"], q=q))
 
 
 @app.get("/accounts/{account_id}/schedule-branches", response_class=HTMLResponse)

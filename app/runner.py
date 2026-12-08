@@ -1,9 +1,11 @@
 """T07: job runner asyncio in-process. Status DB = sumber kebenaran.
-E6 lock per akun (antri), E7 maks 2 paralel, E3 re-login <=2, S7 attempt <=3,
-E4 auth tanpa auto-retry. Browser sync jalan di ThreadPoolExecutor(2).
+E6 lock per akun (antri), E7 maks paralel (SLA_MAX_PARALLEL, default 2), E3 re-login <=2,
+S7 attempt <=3, E4 auth tanpa auto-retry. Browser sync jalan di ThreadPoolExecutor(MAX_PARALLEL).
+Job queued berikutnya milik akun sama dijalankan di sesi browser yang sama (tanpa launch/login ulang).
 """
 import asyncio
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,15 +16,32 @@ from crawlers.base import CrawlContext
 
 log = logging.getLogger("sla.runner")
 
-MAX_PARALLEL = 2
+DEFAULT_PARALLEL = 2
+MAX_PARALLEL_LIMIT = 10  # batas aman UI; tiap job 1 Camoufox (~300-600 MB RAM)
+ENV_PARALLEL = os.environ.get("SLA_MAX_PARALLEL", "").strip()
+MAX_PARALLEL = max(1, int(ENV_PARALLEL)) if ENV_PARALLEL else DEFAULT_PARALLEL
 MAX_ATTEMPTS = 3
 MAX_RELOGINS = 2
+
+
+def get_max_parallel() -> int:
+    """Batas job/browser bersamaan aktif. Env SLA_MAX_PARALLEL meng-override setting DB."""
+    if ENV_PARALLEL:
+        return MAX_PARALLEL
+    raw = db.get_setting("max_parallel")
+    if raw:
+        try:
+            return max(1, min(MAX_PARALLEL_LIMIT, int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_PARALLEL
 
 
 class Runner:
     def __init__(self):
         self._events = {}
-        self._executor = ThreadPoolExecutor(max_workers=MAX_PARALLEL, thread_name_prefix="job")
+        self._executor = ThreadPoolExecutor(max_workers=max(MAX_PARALLEL_LIMIT, MAX_PARALLEL),
+                                            thread_name_prefix="job")
         self._futures = {}
         self._task = None
         self._loop = None
@@ -59,7 +78,7 @@ class Runner:
                 log.exception("dispatch error")
 
     def _dispatch(self):
-        for jid, fut in list(self._futures.items()):
+        for jid, (_, fut) in list(self._futures.items()):
             if fut.done():
                 self._futures.pop(jid)
                 try:
@@ -67,12 +86,12 @@ class Runner:
                 except Exception:
                     log.exception("job %s crashed", jid)
         active = db.active_jobs()
-        busy = {j["account_id"] for j in active}
-        slots = MAX_PARALLEL - len(active)
+        busy = {j["account_id"] for j in active} | {aid for aid, _ in self._futures.values()}
+        slots = get_max_parallel() - max(len(active), len(self._futures))
         for job in db.queued_jobs(busy, slots):
             db.set_job_status(job["id"], "running")
             fut = self._loop.run_in_executor(self._executor, run_job, job["id"], self)
-            self._futures[job["id"]] = fut
+            self._futures[job["id"]] = (job["account_id"], fut)
             log.info("job %s mulai (pos=%s akun=%s)", job["id"], job["pos_code"], job["account_id"])
 
 
@@ -114,37 +133,67 @@ def run_job(job_id: int, runner: Runner) -> None:
         with browser.Session(account["id"]) as sess:
             ctx = CrawlContext(sess, runner, job_id, gate_fn=getattr(crawler, "gate_active", None),
                                gate_assist=getattr(crawler, "gate_assist", None))
+            login = True
+            while job_id is not None:
+                job = db.get_job(job_id)
+                if job is None:
+                    return
+                ctx.job_id, ctx.branch_id = job_id, None
+                job_id = _run_in_session(crawler, ctx, job, account, password, login)
+                login = False
+    # gagal di luar _run_in_session (launch browser / antar job): job_id = job yang sedang dipegang
+    except browser.BrowserDead as exc:
+        _fail_remaining(job_id, "browser", str(exc))
+        _finalize(job_id)
+    except CrawlError as exc:
+        _fail_remaining(job_id, exc.code, str(exc))
+        _finalize(job_id)
+    except Exception as exc:
+        log.exception("job %s error tak terduga", job_id)
+        _fail_remaining(job_id, "unknown", crypto.redact_exc(exc))
+        _finalize(job_id)
+
+
+def _run_in_session(crawler, ctx, job, account, password, login: bool):
+    """Satu job di sesi browser terbuka. Return id job queued berikutnya milik akun sama
+    (sudah diklaim 'running') agar sesi + login dipakai ulang, atau None."""
+    job_id = job["id"]
+    sess = ctx.session
+    can_chain = False
+    try:
+        if login:
             try:
                 _login(crawler, ctx, account["username"], password)
             except CrawlError as exc:
                 _fail_remaining(job_id, exc.code, str(exc))
-                return
+                return None
+        branches = db.get_branches(job_id)
+        if not branches:
+            # PRD §6: cabang di-fetch otomatis setelah login pertama
+            try:
+                fetched = crawler.list_branches(ctx)
+            except CrawlError as exc:
+                _fail_remaining(job_id, exc.code, str(exc))
+                return None
+            if not fetched:
+                _fail_remaining(job_id, "ui_changed", "POS mengembalikan daftar cabang kosong")
+                return None
+            if len(fetched) > 1:
+                db.save_account_branches(account["id"], fetched, default_selected=False)
+                db.set_job_status(job_id, "awaiting_branches")
+                log.info("job %s menemukan %d cabang — menunggu pilihan user", job_id, len(fetched))
+                return None
+            db.save_account_branches(account["id"], fetched, default_selected=True)
+            db.insert_branches(job_id, fetched)
             branches = db.get_branches(job_id)
-            if not branches:
-                # PRD §6: cabang di-fetch otomatis setelah login pertama
-                try:
-                    fetched = crawler.list_branches(ctx)
-                except CrawlError as exc:
-                    _fail_remaining(job_id, exc.code, str(exc))
-                    return
-                if not fetched:
-                    _fail_remaining(job_id, "ui_changed", "POS mengembalikan daftar cabang kosong")
-                    return
-                if len(fetched) > 1:
-                    db.save_account_branches(account["id"], fetched, default_selected=False)
-                    db.set_job_status(job_id, "awaiting_branches")
-                    log.info("job %s menemukan %d cabang — menunggu pilihan user", job_id, len(fetched))
-                    return
-                db.save_account_branches(account["id"], fetched, default_selected=True)
-                db.insert_branches(job_id, fetched)
-                branches = db.get_branches(job_id)
-            for br in branches:
-                if br["status"] == "done":
-                    continue  # W3: hasil sukses tidak diulang
-                if not sess.alive:
-                    _fail_remaining(job_id, "browser", "Browser ditutup atau crash di tengah job")
-                    return
-                _run_branch(crawler, ctx, job, br, account["username"], password)
+        for br in branches:
+            if br["status"] == "done":
+                continue  # W3: hasil sukses tidak diulang
+            if not sess.alive:
+                _fail_remaining(job_id, "browser", "Browser ditutup atau crash di tengah job")
+                return None
+            _run_branch(crawler, ctx, job, br, account["username"], password)
+        can_chain = sess.alive
     except browser.BrowserDead as exc:
         _fail_remaining(job_id, "browser", str(exc))
     except CrawlError as exc:
@@ -153,27 +202,42 @@ def run_job(job_id: int, runner: Runner) -> None:
         log.exception("job %s error tak terduga", job_id)
         _fail_remaining(job_id, "unknown", crypto.redact_exc(exc))
     finally:
-        cur_job = db.get_job(job_id)
-        if cur_job is not None and cur_job["status"] == "awaiting_branches":
-            log.info("job %s selesai discovery: awaiting_branches", job_id)
-            return
-        status = db.refresh_job_status(job_id)
-        if status in ("running", "waiting_user"):
-            # jaring pengaman: eksekusi berakhir tapi cabang masih aktif -> jangan zombie
-            for br in db.get_branches(job_id):
-                if br["status"] in db.BRANCH_ACTIVE:
-                    db.set_branch_status(
-                        br["id"], "failed", attempts=max(br["attempts"], 1),
-                        error="[interrupted] Job berhenti sebelum cabang selesai; retry untuk melanjutkan.")
-            db.refresh_job_status(job_id)
-        if db.get_job(job_id)["status"] in db.JOB_ACTIVE and not db.get_branches(job_id):
-            db.set_job_status(job_id, "failed")  # gagal sebelum cabang ada: jangan zombie
-        final_status = db.get_job(job_id)["status"]
-        if final_status == "done":
-            pruned = db.prune_superseded_jobs(job_id)
-            if pruned:
-                log.info("job %s menggantikan %d job lama pada rentang sama", job_id, pruned)
-        log.info("job %s selesai: %s", job_id, final_status)
+        _finalize(job_id)
+    if not can_chain or (ctx.runner is not None and ctx.runner._stop):
+        return None
+    if any((br["error"] or "").startswith("[auth]") for br in db.get_branches(job_id)):
+        return None  # E4/S7: gagal auth -> jangan lanjut job berikutnya (cegah lockout)
+    nxt = db.claim_next_queued(account["id"], job["pos_code"])
+    if nxt:
+        log.info("job %s lanjut di sesi browser job %s (akun %s)", nxt, job_id, account["id"])
+    return nxt
+
+
+def _finalize(job_id: int) -> None:
+    """Status akhir job dari cabang; cegah zombie; prune job lama bila done."""
+    cur_job = db.get_job(job_id)
+    if cur_job is None:
+        return
+    if cur_job["status"] == "awaiting_branches":
+        log.info("job %s selesai discovery: awaiting_branches", job_id)
+        return
+    status = db.refresh_job_status(job_id)
+    if status in ("running", "waiting_user"):
+        # jaring pengaman: eksekusi berakhir tapi cabang masih aktif -> jangan zombie
+        for br in db.get_branches(job_id):
+            if br["status"] in db.BRANCH_ACTIVE:
+                db.set_branch_status(
+                    br["id"], "failed", attempts=max(br["attempts"], 1),
+                    error="[interrupted] Job berhenti sebelum cabang selesai; retry untuk melanjutkan.")
+        db.refresh_job_status(job_id)
+    if db.get_job(job_id)["status"] in db.JOB_ACTIVE and not db.get_branches(job_id):
+        db.set_job_status(job_id, "failed")  # gagal sebelum cabang ada: jangan zombie
+    final_status = db.get_job(job_id)["status"]
+    if final_status == "done":
+        pruned = db.prune_superseded_jobs(job_id)
+        if pruned:
+            log.info("job %s menggantikan %d job lama pada rentang sama", job_id, pruned)
+    log.info("job %s selesai: %s", job_id, final_status)
 
 
 def _run_branch(crawler, ctx, job, br, username, password):
@@ -220,3 +284,82 @@ def _run_branch(crawler, ctx, job, br, username, password):
             break
     db.set_branch_status(bid, "failed", attempts=attempts, executing=True,
                          error=crypto.redact(error.labeled() if error else "[unknown] Gagal tanpa detail"))
+
+
+def _self_check() -> None:
+    """Sesi dipakai ulang: 2 job queued akun sama -> 1 launch browser + 1 login; akun lain tak disentuh."""
+    import tempfile
+    os.environ["SLA_DATA_DIR"] = tempfile.mkdtemp(prefix="sla-runner-")
+    db.init()
+    stats = {"launch": 0, "login": 0, "scrape": []}
+
+    class FakeSession:
+        def __init__(self, account_id):
+            self.page, self.alive = object(), True
+
+        def __enter__(self):
+            stats["launch"] += 1
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def check_alive(self):
+            pass
+
+    class FakeCrawler:
+        def gate_active(self, page, ctx):
+            return False
+
+        def login(self, ctx, username, password):
+            stats["login"] += 1
+
+        def scrape_branch(self, ctx, key, d1, d2):
+            stats["scrape"].append((ctx.job_id, key, d1))
+            yield []
+
+    global get_crawler
+    real_session, real_get = browser.Session, get_crawler
+    browser.Session, get_crawler = FakeSession, (lambda code: FakeCrawler())
+    try:
+        a1 = db.create_account("demo", "A1", "u1", crypto.encrypt("p"))
+        a2 = db.create_account("demo", "A2", "u2", crypto.encrypt("p"))
+        j1 = db.create_job(a1, "demo", "2026-12-07", "2026-12-07", [("c1", "C1")])
+        j2 = db.create_job(a1, "demo", "2026-12-08", "2026-12-08", [("c1", "C1")])
+        j3 = db.create_job(a2, "demo", "2026-12-08", "2026-12-08", [("c1", "C1")])
+        db.set_job_status(j1, "running")
+        run_job(j1, None)
+        assert stats["launch"] == 1 and stats["login"] == 1, stats
+        assert [s[0] for s in stats["scrape"]] == [j1, j2], stats
+        assert db.get_job(j1)["status"] == "done" and db.get_job(j2)["status"] == "done"
+        assert db.get_job(j3)["status"] == "queued"  # akun lain: tetap untuk dispatcher
+        assert db.claim_next_queued(a1, "demo") is None
+        assert db.claim_next_queued(a2, "demo") == j3 and db.get_job(j3)["status"] == "running"
+
+        # auth error di cabang -> jangan lanjut job queued berikutnya (cegah lockout S7)
+        class AuthFailCrawler(FakeCrawler):
+            def scrape_branch(self, ctx, key, d1, d2):
+                raise CrawlError("auth", "password salah")
+
+        get_crawler = lambda code: AuthFailCrawler()
+        j4 = db.create_job(a1, "demo", "2026-12-07", "2026-12-07", [("c1", "C1")])
+        j5 = db.create_job(a1, "demo", "2026-12-08", "2026-12-08", [("c1", "C1")])
+        db.set_job_status(j4, "running")
+        run_job(j4, None)
+        assert db.get_job(j4)["status"] == "failed" and db.get_job(j5)["status"] == "queued"
+
+        # setting DB max_parallel (default, ubah, clamp)
+        assert get_max_parallel() == DEFAULT_PARALLEL
+        db.set_setting("max_parallel", "5")
+        assert get_max_parallel() == 5
+        db.set_setting("max_parallel", "99")
+        assert get_max_parallel() == MAX_PARALLEL_LIMIT
+        db.set_setting("max_parallel", "0")
+        assert get_max_parallel() == 1
+    finally:
+        browser.Session, get_crawler = real_session, real_get
+    print("runner self_check ok")
+
+
+if __name__ == "__main__":
+    _self_check()

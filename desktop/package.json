@@ -1,6 +1,6 @@
 {
   "name": "scraping-local-auto-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "T24 (Q4 owner 2026-11-19): wrapper Electron membungkus UI localhost + sidecar Python/Camoufox terbundel. Win-first.",
   "main": "main.js",

@@ -44,13 +44,60 @@
 
   // ---------- Modal ----------
   // tunda satu tick: event HX-Trigger lain (refreshAccounts) harus bubble dulu sebelum form dilepas
-  window.closeModal = function () {
+  var _modalCancelCb = null;
+  window.closeModal = function (confirmed) {
+    var cb = _modalCancelCb;
+    _modalCancelCb = null;
+    if (!confirmed && cb) cb();
     setTimeout(function () { document.getElementById("modal-root").innerHTML = ""; }, 0);
   };
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { closeModal(); }
   });
-  document.body.addEventListener("closeModal", closeModal);
+  document.body.addEventListener("closeModal", function () { closeModal(true); });
+
+  // ---------- Konfirmasi HTMX (ganti native window.confirm dengan modal aplikasi) ----------
+  document.body.addEventListener("htmx:confirm", function (e) {
+    if (!e.detail || !e.detail.question) return;
+    e.preventDefault();
+    var srcEl = e.target;
+    var root = document.getElementById("modal-root");
+    if (!root) { e.detail.issueRequest(true); return; }
+    _modalCancelCb = function () {
+      if (srcEl && srcEl.type === "checkbox") srcEl.checked = !srcEl.checked;
+    };
+    var wrap = document.createElement("div");
+    wrap.className = "fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-[1px] flex items-center justify-center p-4";
+    wrap.onclick = function (ev) { if (ev.target === wrap) closeModal(false); };
+    wrap.innerHTML =
+      '<div class="card w-full max-w-md shadow-modal" role="dialog" aria-modal="true" aria-label="Konfirmasi tindakan">' +
+        '<div class="p-5">' +
+          '<div class="flex items-start gap-3.5">' +
+            '<span class="w-10 h-10 rounded-full bg-warning-bg text-warning flex items-center justify-center shrink-0">' +
+              '<i data-lucide="help-circle" class="w-5 h-5"></i>' +
+            '</span>' +
+            '<div class="min-w-0">' +
+              '<h2 class="text-[16px] font-semibold text-ink">Konfirmasi</h2>' +
+              '<p data-confirm-msg class="mt-1.5 text-[13px] text-muted leading-relaxed"></p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="flex items-center justify-end gap-2.5 mt-5">' +
+            '<button type="button" data-confirm-no class="btn-secondary">Batal</button>' +
+            '<button type="button" data-confirm-yes class="btn-primary"><i data-lucide="check" class="w-4 h-4"></i> Lanjutkan</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    wrap.querySelector("[data-confirm-msg]").textContent = e.detail.question;
+    wrap.querySelector("[data-confirm-no]").onclick = function () { closeModal(false); };
+    wrap.querySelector("[data-confirm-yes]").onclick = function () {
+      closeModal(true);
+      e.detail.issueRequest(true);
+    };
+    root.innerHTML = "";
+    root.appendChild(wrap);
+    icons();
+    wrap.querySelector("[data-confirm-yes]").focus();
+  });
 
   // ---------- Toast ----------
   var TONE = {

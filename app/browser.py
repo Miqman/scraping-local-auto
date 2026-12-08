@@ -3,12 +3,75 @@ T09: deteksi gate captcha/OTP + pause/resume (poll 1s -> auto-resume <=5s).
 Camoufox wajib (anti-detect Cloudflare Turnstile); tanpa fallback — gagal launch = job gagal.
 """
 import os
+import shutil
 import time
+from pathlib import Path
 
 from playwright.sync_api import Error as PWError
 
 from .errors import CrawlError
-from .paths import profile_dir
+from .paths import profile_dir, profiles_dir
+
+# Pref Firefox ramping: matikan disk cache, DRM Widevine/OpenH264, SafeBrowsing, history
+# tanpa menyentuh cookie sesi, localStorage, atau fingerprint anti-detect Camoufox.
+_SLIM_PREFS = {
+    "browser.cache.disk.enable": False,
+    "browser.cache.disk.capacity": 0,
+    "browser.cache.offline.enable": False,
+    "media.gmp-provider.enabled": False,
+    "media.gmp-widevinecdm.enabled": False,
+    "media.gmp-gmpopenh264.enabled": False,
+    "browser.safebrowsing.malware.enabled": False,
+    "browser.safebrowsing.phishing.enabled": False,
+    "browser.safebrowsing.downloads.enabled": False,
+    "places.history.enabled": False,
+}
+_TRIM_DIRS = (
+    "cache2", "startupCache", "shader-cache", "safebrowsing",
+    "gmp-widevinecdm", "gmp-gmpopenh264", "minidumps",
+    "saved-telemetry-pings", "datareporting", "crashes", "thumbnails",
+)
+
+
+def trim_profile(prof: Path) -> int:
+    """Hapus cache/DRM/extension-bloat profil tanpa menyentuh cookies.sqlite & localStorage POS.
+    Return estimasi byte yang dibebaskan."""
+    prof = Path(prof)
+    if not prof.is_dir():
+        return 0
+    freed = 0
+
+    def _rm(target: Path) -> None:
+        nonlocal freed
+        if not target.exists():
+            return
+        try:
+            if target.is_dir():
+                freed += sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                freed += target.stat().st_size
+                target.unlink()
+        except OSError:
+            pass
+
+    for name in _TRIM_DIRS:
+        _rm(prof / name)
+    # Hapus IndexedDB milik ekstensi (mis. uBlock Origin ~125 MB/akun), pertahankan https+++* POS
+    st_def = prof / "storage" / "default"
+    if st_def.is_dir():
+        for d in st_def.iterdir():
+            if d.is_dir() and d.name.startswith("moz-extension+++"):
+                _rm(d)
+    return freed
+
+
+def trim_all_profiles() -> int:
+    """Trim semua profil di data/profiles saat startup; aman bila ada file terkunci (ignore)."""
+    root = profiles_dir()
+    if not root.is_dir():
+        return 0
+    return sum(trim_profile(d) for d in root.iterdir() if d.is_dir())
 
 GATE_TIMEOUT_S = int(os.environ.get("SLA_GATE_TIMEOUT_SECONDS", "600"))  # E1: 10 menit
 HEADLESS = os.environ.get("SLA_HEADLESS", "") == "1"  # produksi (exe) tanpa jendela; dev headed utk captcha
@@ -85,17 +148,19 @@ class Session:
         return self
 
     def _launch(self, prof):
+        from camoufox.addons import DefaultAddons
         from camoufox.sync_api import Camoufox  # noqa: delay import
+        # Exclude UBO di dev maupun exe: mencegah uBlock mengunduh ~125 MB filter DB per akun.
         kwargs = dict(headless=HEADLESS, persistent_context=True, user_data_dir=prof,
-                      humanize=False, geoip=False, timeout=25000)
+                      humanize=False, geoip=False, timeout=25000,
+                      exclude_addons=[DefaultAddons.UBO],
+                      firefox_user_prefs=_SLIM_PREFS)
         bundle = os.environ.get("SLA_CAMOUFOX_DIR")
         if bundle:
-            # T24: Camoufox terbundel installer — tanpa unduh runtime. UBO di-exclude:
-            # addons default resolve ke cache user (INSTALL_DIR), bukan ke bundle.
+            # T24: Camoufox terbundel installer — tanpa unduh runtime.
             # Layout per OS: win/lin executable di root bundle; mac di Camoufox.app/Contents/MacOS.
             import json
             import sys
-            from camoufox.addons import DefaultAddons
             if sys.platform == "darwin":
                 exe = os.path.join(bundle, "Camoufox.app", "Contents", "MacOS", "camoufox")
                 ver = os.path.join(bundle, "Camoufox.app", "Contents", "Resources", "version.json")
@@ -107,8 +172,7 @@ class Session:
                 ver = os.path.join(bundle, "version.json")
             with open(ver, encoding="utf-8") as f:
                 ff_version = json.load(f)["version"].split(".", 1)[0]
-            kwargs.update(executable_path=exe,
-                          ff_version=ff_version, exclude_addons=[DefaultAddons.UBO])
+            kwargs.update(executable_path=exe, ff_version=ff_version)
         self._camoufox_cm = Camoufox(**kwargs)
         self._ctx = self._camoufox_cm.__enter__()
 
@@ -125,6 +189,7 @@ class Session:
         except Exception:
             pass
         self._ctx = None
+        trim_profile(profile_dir(self.account_id))
 
     def __exit__(self, *exc):
         self._teardown()

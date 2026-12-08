@@ -15,5 +15,16 @@
   </p>
 </div>
 
+<div class="card p-4 mb-4 flex flex-wrap items-center gap-3">
+  <div id="sched-search" class="relative flex-1 sm:flex-initial">
+    <i data-lucide="search" class="w-4 h-4 text-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+    <input id="sched-q" name="q" type="text" value="{{ q }}" placeholder="Cari akun, username, atau POS…"
+      class="control w-full sm:w-80 pl-9 pr-3" aria-label="Cari akun, username, atau POS"
+      hx-get="/partials/schedules" hx-trigger="keyup changed delay:300ms"
+      hx-target="#schedules-card" hx-swap="outerHTML"
+      hx-vals='js:{q: document.getElementById("sched-q").value}'>
+  </div>
+</div>
+
 {% include "_schedules.html" %}
 {% endblock %}

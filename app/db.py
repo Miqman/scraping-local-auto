@@ -168,6 +168,8 @@ def init() -> None:
                   "branch_key TEXT NOT NULL, branch_name TEXT NOT NULL,"
                   "selected INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,"
                   "PRIMARY KEY (account_id, branch_key))")
+        c.execute("CREATE TABLE IF NOT EXISTS app_settings ("
+                  "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
         av = c.execute("PRAGMA auto_vacuum").fetchone()[0]
     if av != 2:  # 2 = INCREMENTAL; konversi satu kali agar DELETE bisa menyusutkan file DB
         _vacuum_step(full=True)
@@ -470,6 +472,19 @@ def queued_jobs(exclude_account_ids: set, limit: int) -> list:
         if len(out) >= limit:
             break
     return out
+
+
+def claim_next_queued(account_id: int, pos_code: str) -> Optional[int]:
+    """Klaim job queued tertua akun ini -> 'running' untuk dijalankan di sesi browser yang
+    masih terbuka (runner). None bila tidak ada / sudah diambil pihak lain."""
+    with _write_lock, conn() as c:
+        r = c.execute("SELECT id FROM jobs WHERE account_id=? AND pos_code=? AND status='queued' "
+                      "ORDER BY id LIMIT 1", (account_id, pos_code)).fetchone()
+        if r is None:
+            return None
+        cur = c.execute("UPDATE jobs SET status='running', finished_at=NULL WHERE id=? AND status='queued'",
+                        (r["id"],))
+        return r["id"] if cur.rowcount == 1 else None
 
 
 def active_jobs() -> list:
@@ -797,10 +812,13 @@ def upsert_schedule(account_id: int, enabled: bool, interval_minutes: int) -> No
 
 
 
-def bulk_set_schedule(enabled: bool, pos_code: str = None) -> int:
-    """Aktifkan/nonaktifkan jadwal semua akun (pos_code None) atau satu POS.
-    Interval yang sudah ada dipertahankan; akun belum punya baris -> default 60 menit.
+def bulk_set_schedule(enabled: Optional[bool] = None, pos_code: str = None,
+                      interval_minutes: Optional[int] = None) -> int:
+    """Ubah status enabled dan/atau interval_minutes untuk semua akun (pos_code None) atau satu POS.
+    Field yang None dipertahankan (akun belum punya baris -> enabled=0, interval=60).
     Return jumlah akun terdampak."""
+    if enabled is None and interval_minutes is None:
+        return 0
     ts = now()
     with conn() as c:
         if pos_code:
@@ -808,10 +826,23 @@ def bulk_set_schedule(enabled: bool, pos_code: str = None) -> int:
         else:
             ids = [r["id"] for r in c.execute("SELECT id FROM accounts")]
         for aid in ids:
-            c.execute(
-                "INSERT INTO schedules(account_id,enabled,interval_minutes,updated_at) VALUES(?,?,60,?) "
-                "ON CONFLICT(account_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at",
-                (aid, int(enabled), ts))
+            if enabled is not None and interval_minutes is not None:
+                c.execute(
+                    "INSERT INTO schedules(account_id,enabled,interval_minutes,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(account_id) DO UPDATE SET enabled=excluded.enabled,"
+                    " interval_minutes=excluded.interval_minutes, updated_at=excluded.updated_at",
+                    (aid, int(enabled), interval_minutes, ts))
+            elif enabled is not None:
+                c.execute(
+                    "INSERT INTO schedules(account_id,enabled,interval_minutes,updated_at) VALUES(?,?,60,?) "
+                    "ON CONFLICT(account_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at",
+                    (aid, int(enabled), ts))
+            else:
+                c.execute(
+                    "INSERT INTO schedules(account_id,enabled,interval_minutes,updated_at) VALUES(?,0,?,?) "
+                    "ON CONFLICT(account_id) DO UPDATE SET interval_minutes=excluded.interval_minutes,"
+                    " updated_at=excluded.updated_at",
+                    (aid, interval_minutes, ts))
     return len(ids)
 
 
@@ -864,6 +895,20 @@ def last_job_branches(account_id: int) -> list:
 
 
 # ---------- FTP (T26: upload otomatis Excel per job) ----------
+
+def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    with conn() as c:
+        r = c.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+        return r["value"] if r is not None else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, now()))
+
 
 def get_ftp_settings():
     with conn() as c:
