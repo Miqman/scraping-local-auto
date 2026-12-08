@@ -195,6 +195,11 @@ Kontrak file plugin (beda dari crawler bawaan hanya di import + deklarasi):
 4. Isi kelas mengikuti pola crawler bawaan di atas (login/list_branches/scrape_branch, `CrawlError`,
    `trx_id` stabil, uang string exact). Sertakan `_self_check()` + uji satu job nyata sebelum dikirim.
 
+Validasi sebelum kirim (satu perintah, bukan uji manual): `python scripts/validate_plugin.py <file.py>`
+(kontrak + load + `_self_check`); tambah `--frozen` untuk menguji import di exe PyInstaller beku.
+Dua pola port: **subclass** crawler bawaan bila login sama (contoh `import_siberposv2.py`) atau
+**port penuh** bila login baru (contoh `import_esblitepos.py`). Alur kerja lengkap: skill `pos-plugin`.
+
 Keamanan: file `.py` adalah kode program yang berjalan dengan hak aplikasi (bisa membaca `data/app.db`
 dan kredensial di memori) — UI menampilkan peringatan; import hanya file dari pengirim terpercaya.
 Tidak ada request eksternal: distribusi file tetap manual (PRD §11 utuh). Hapus plugin: akun lama

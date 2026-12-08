@@ -7,6 +7,10 @@ data-acceptance-run.log
 akun-siberpos.txt
 akun-majoo.txt
 akun-loyversepos.txt
+*.har
+# deliverable plugin POS (untracked; didistribusikan terpisah lewat Import POS)
+import_esblitepos.py
+import_siberposv2.py
 # dev-only build tooling
 node_modules/
 __pycache__/
