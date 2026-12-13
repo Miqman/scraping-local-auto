@@ -27,7 +27,7 @@ scheduler = Scheduler()
 uploader = Uploader()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["pos_registry"] = crawlers.REGISTRY
-templates.env.globals["app_version"] = "v0.2.0"
+templates.env.globals["app_version"] = "v0.2.1"
 
 
 def _local_dt(iso: str) -> str:
@@ -415,7 +415,7 @@ def export_excel(request: Request, job_id: int):
     if not any(b["status"] == "done" for b in branches):
         raise HTTPException(409, "Export aktif setelah minimal satu cabang selesai (E12)")
     td = tempfile.mkdtemp(prefix="sla-dl-")
-    fname = export.ftp_filename(job)
+    fname = export.ftp_filename(job, branches)
     try:
         path = export.export_job(job_id, dest=Path(td) / fname)
     except Exception:

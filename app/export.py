@@ -15,22 +15,42 @@ from .paths import exports_dir
 STANDARD_COLS = ["trx_id", "trx_date", "branch_name"]
 MONEY_HINTS = ("total", "price", "tax", "amount", "grand", "subtotal", "diskon", "discount")
 BATCH = 500
+MAX_BRANCH_LEN = 40
+MULTI_BRANCH_LABEL = "multiple_branch"
 
 
 def _safe(part: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", part).strip("_") or "x"
 
 
-def export_filename(job) -> str:
-    return (f"{_safe(job['pos_code'])}_{_safe(job['account_label'])}_"
+def _branch_part(job, branches=None) -> str:
+    """Segmen cabang untuk nama file: 1 cabang -> branch_name (fallback account_label bila
+    generik 'all'/kosong), >1 cabang -> 'multiple_branch', 0 cabang -> account_label."""
+    if branches is None:
+        branches = db.get_branches(job["id"])
+    if len(branches) > 1:
+        return MULTI_BRANCH_LABEL
+    if len(branches) == 1:
+        b = branches[0]
+        key = (b["branch_key"] or "").strip().lower()
+        name = (b["branch_name"] or "").strip()
+        if key != "all" and name:
+            part = _safe(name)[:MAX_BRANCH_LEN].rstrip("_-")
+            if part:
+                return part
+    return _safe(job["account_label"])
+
+
+def export_filename(job, branches=None) -> str:
+    return (f"{_safe(job['pos_code'])}_{_branch_part(job, branches)}_"
             f"{job['date_from']}_{job['date_to']}_{job['id']}.xlsx")
 
 
-def ftp_filename(job) -> str:
-    """Nama file di FTP tanpa _{id} agar tanggal sama menimpa file lama dengan data terbaru."""
+def ftp_filename(job, branches=None) -> str:
+    """Nama file di download & FTP tanpa _{id} agar tanggal sama menimpa file lama."""
     span = (job["date_from"] if job["date_from"] == job["date_to"]
             else f"{job['date_from']}_{job['date_to']}")
-    return f"{_safe(job['pos_code'])}_{_safe(job['account_label'])}_{span}.xlsx"
+    return f"{_safe(job['pos_code'])}_{_branch_part(job, branches)}_{span}.xlsx"
 
 
 def _money_cols(keys: list) -> set:
@@ -95,3 +115,50 @@ def export_job(job_id: int, dest: Optional[Path] = None) -> Path:
         ri += 1
     wb.close()
     return path
+
+
+def _self_check() -> None:
+    import os
+    import tempfile
+    from . import crypto
+
+    os.environ["SLA_DATA_DIR"] = tempfile.mkdtemp(prefix="sla-export-")
+    db.init()
+    aid = db.create_account("majoo", "Toko Maju", "user1", crypto.encrypt("p"))
+    # 1 cabang normal (1 hari & rentang)
+    j1 = db.create_job(aid, "majoo", "2026-12-11", "2026-12-11", [("4821", "Outlet Sudirman")])
+    assert ftp_filename(db.get_job(j1)) == "majoo_Outlet_Sudirman_2026-12-11.xlsx"
+    j1r = db.create_job(aid, "majoo", "2026-12-01", "2026-12-07", [("4821", "Outlet / Sudirman: #1")])
+    assert ftp_filename(db.get_job(j1r)) == "majoo_Outlet_Sudirman_1_2026-12-01_2026-12-07.xlsx"
+    # nama panjang > MAX_BRANCH_LEN -> terpotong tanpa trailing _/-
+    long_name = "Cabang " + "A" * 60 + " - Selatan"
+    j_long = db.create_job(aid, "majoo", "2026-12-11", "2026-12-11", [("9", long_name)])
+    fn_long = ftp_filename(db.get_job(j_long))
+    seg = fn_long[len("majoo_"):-len("_2026-12-11.xlsx")]
+    assert len(seg) <= MAX_BRANCH_LEN and not seg.endswith(("_", "-")), fn_long
+    # 1 cabang generik 'all' -> fallback account_label
+    aid2 = db.create_account("siberpos", "Warung Jaya", "user2", crypto.encrypt("p"))
+    j_all = db.create_job(aid2, "siberpos", "2026-12-11", "2026-12-11", [("all", "Semua Outlet")])
+    assert ftp_filename(db.get_job(j_all)) == "siberpos_Warung_Jaya_2026-12-11.xlsx"
+    # >1 cabang (termasuk partial: hanya 1 done) -> multiple_branch
+    j_multi = db.create_job(aid, "majoo", "2026-12-11", "2026-12-11",
+                            [("1", "Cabang A"), ("2", "Cabang B"), ("3", "Cabang C")])
+    brs = db.get_branches(j_multi)
+    db.set_branch_status(brs[0]["id"], "done")
+    db.set_branch_status(brs[1]["id"], "failed", error="[network] err")
+    assert ftp_filename(db.get_job(j_multi)) == "majoo_multiple_branch_2026-12-11.xlsx"
+    assert export_filename(db.get_job(j_multi)) == f"majoo_multiple_branch_2026-12-11_2026-12-11_{j_multi}.xlsx"
+    # 0 cabang -> fallback account_label
+    j_empty = db.create_job(aid, "majoo", "2026-12-11", "2026-12-11", [])
+    assert ftp_filename(db.get_job(j_empty)) == "majoo_Toko_Maju_2026-12-11.xlsx"
+    # E12 idempotent export
+    db.upsert_transactions(brs[0]["id"], [{"trx_id": "T1", "trx_date": "2026-12-11", "grand_total": "15000.50"}])
+    with tempfile.TemporaryDirectory() as td:
+        p1 = export_job(j_multi, Path(td) / "a.xlsx")
+        p2 = export_job(j_multi, Path(td) / "b.xlsx")
+        assert p1.read_bytes() == p2.read_bytes()
+    print("export self_check ok")
+
+
+if __name__ == "__main__":
+    _self_check()

@@ -52,7 +52,7 @@ captcha/OTP lolos otomatis — sisanya berjalan sendiri. Semua data tersimpan lo
 
 1. **Detail Job** → lihat preview transaksi → klik **Export Excel**.
 2. File langsung terunduh ke folder **Downloads** komputer Anda (Explorer terbuka menunjuk file itu).
-   Nama file: `{pos}_{label}_{tanggal}.xlsx` (atau `{pos}_{label}_{dari}_{sampai}.xlsx` bila rentang >1 hari)
+   Nama file: `{pos}_{nama_cabang}_{tanggal}.xlsx` untuk job 1 cabang (bila POS single-outlet tanpa nama cabang / `all`, memakai label akun; bila >1 cabang dalam 1 job: `{pos}_multiple_branch_{tanggal}.xlsx`; rentang >1 hari memakai `_{dari}_{sampai}`)
    — sama persis dengan nama file di FTP. Bisa di-Export ulang kapan saja dari Detail Job selama data masih dalam masa retensi.
 3. **Kirim ke server otomatis (FTP)** — bila tim sudah memberi akses FTP:
    - Menu **FTP** (sidebar Konfigurasi) → isi host, port, username, password server → **Tes koneksi**
@@ -61,7 +61,7 @@ captcha/OTP lolos otomatis — sisanya berjalan sendiri. Semua data tersimpan lo
      terjadwal, otomatis terkirim setelah selesai), **atau** centang **Kirim otomatis via FTP**
      saat membuat job di **Job Baru** (hanya job itu).
    - File masuk ke folder `/{nama POS}/{username akun}/` di server dengan nama
-     `{pos}_{label}_{tanggal}.xlsx` (atau `{pos}_{label}_{dari}_{sampai}.xlsx` bila rentang >1 hari)
+     `{pos}_{nama_cabang}_{tanggal}.xlsx` (1 cabang; fallback label akun untuk `all`, atau `{pos}_multiple_branch_{tanggal}.xlsx` untuk >1 cabang; rentang >1 hari memakai `_{dari}_{sampai}`)
      tanpa nomor job di belakangnya — unggahan baru pada tanggal sama otomatis menimpa (replace) file
      lama agar selalu berisi data terbaru. Status terlihat di **Detail Job** (chip FTP) dan riwayat di menu **FTP**.
    - Belum terkirim? Tombol **Kirim FTP** / **Kirim ulang** di Detail Job mengirim manual kapan pun.
