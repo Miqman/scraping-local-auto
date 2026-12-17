@@ -93,6 +93,33 @@
       <p class="mt-1.5 text-[11px] text-subtle leading-snug">Input manual = fallback bila POS tidak punya API cabang / fetch gagal (E14).</p>
     </div>
 
+    <div>
+      <label class="block text-xs font-semibold text-ink mb-1.5">Format file hasil</label>
+      {% set split_on = form.split_daily == '1' if form else False %}
+      <div class="grid sm:grid-cols-2 gap-2.5">
+        <label class="flex items-start gap-3 rounded-control border border-hairline px-4 py-3 cursor-pointer transition-colors has-[:checked]:bg-primary-subtle has-[:checked]:border-primary/30 hover:bg-surface-hover">
+          <input type="radio" name="split_daily" value="0" {% if not split_on %}checked{% endif %}
+            class="w-4 h-4 mt-0.5 accent-primary cursor-pointer shrink-0">
+          <span>
+            <span class="block text-[13px] font-semibold text-ink">1 file gabungan (Default)</span>
+            <span class="block mt-0.5 text-[12px] text-muted leading-snug">
+              Semua tanggal dalam rentang digabung ke 1 Excel; FTP mengirim 1 file.
+            </span>
+          </span>
+        </label>
+        <label class="flex items-start gap-3 rounded-control border border-hairline px-4 py-3 cursor-pointer transition-colors has-[:checked]:bg-primary-subtle has-[:checked]:border-primary/30 hover:bg-surface-hover">
+          <input type="radio" name="split_daily" value="1" {% if split_on %}checked{% endif %}
+            class="w-4 h-4 mt-0.5 accent-primary cursor-pointer shrink-0">
+          <span>
+            <span class="block text-[13px] font-semibold text-ink">Pisah per tanggal (Harian)</span>
+            <span class="block mt-0.5 text-[12px] text-muted leading-snug">
+              1 Excel per hari (diunduh ZIP bila &gt;1 hari, hari kosong tetap dibuat); FTP kirim per tanggal.
+            </span>
+          </span>
+        </label>
+      </div>
+    </div>
+
     <div id="ftp-auto"
       hx-get="/partials/ftp-auto" hx-trigger="change from:#account-select"
       hx-vals='js:{account_id: document.getElementById("account-select").value}'

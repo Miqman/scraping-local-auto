@@ -162,6 +162,8 @@ def init() -> None:
         jcols = [r["name"] for r in c.execute("PRAGMA table_info(jobs)")]
         if "auto_upload" not in jcols:
             c.execute("ALTER TABLE jobs ADD COLUMN auto_upload INTEGER NOT NULL DEFAULT 0")
+        if "split_daily" not in jcols:
+            c.execute("ALTER TABLE jobs ADD COLUMN split_daily INTEGER NOT NULL DEFAULT 0")
         # Katalog cabang per akun + pilihan cabang default untuk jadwal otomatis & Job Baru
         c.execute("CREATE TABLE IF NOT EXISTS account_branches ("
                   "account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
@@ -343,14 +345,16 @@ def delete_account(account_id: int) -> None:
 # ---------- jobs ----------
 
 def create_job(account_id: int, pos_code: str, date_from: str, date_to: str,
-               branches: list, auto_upload: bool = False) -> int:
+               branches: list, auto_upload: bool = False, split_daily: bool = False) -> int:
     """branches: list (key, name); kosong = auto-fetch setelah login (PRD §6, E14).
-    auto_upload: kirim Excel ke FTP otomatis setelah job selesai (T26)."""
+    auto_upload: kirim Excel ke FTP otomatis setelah job selesai (T26).
+    split_daily: pecah export (ZIP) & upload FTP per tanggal dalam rentang."""
     ts = now()
     with conn() as c:
         cur = c.execute(
-            "INSERT INTO jobs(account_id,pos_code,date_from,date_to,status,auto_upload,created_at) VALUES(?,?,?,?, 'queued', ?, ?)",
-            (account_id, pos_code, date_from, date_to, int(auto_upload), ts),
+            "INSERT INTO jobs(account_id,pos_code,date_from,date_to,status,auto_upload,split_daily,created_at) "
+            "VALUES(?,?,?,?, 'queued', ?, ?, ?)",
+            (account_id, pos_code, date_from, date_to, int(auto_upload), int(split_daily), ts),
         )
         job_id = cur.lastrowid
         for key, name in branches:
@@ -651,6 +655,56 @@ def iter_transaction_batches(job_id: int, batch_size: int = 500):
         for r in rows:
             yield r
         last = rows[-1]["id"]
+        if len(rows) < batch_size:
+            return
+
+
+def iter_transaction_batches_by_date(job_id: int, date_from: str, date_to: str,
+                                     batch_size: int = 500):
+    """E13: baca transaksi job per batch terurut per bucket tanggal (YYYY-MM-DD / 'other')
+    agar export harian hanya membuka 1 workbook pada satu waktu (aman batas FD Windows)."""
+    norm = (
+        "CASE"
+        " WHEN trim(t.trx_date) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'"
+        "  THEN substr(trim(t.trx_date), 1, 10)"
+        " WHEN trim(t.trx_date) GLOB '[0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]*'"
+        "  THEN substr(trim(t.trx_date), 7, 4) || '-' || substr(trim(t.trx_date), 4, 2)"
+        "       || '-' || substr(trim(t.trx_date), 1, 2)"
+        " ELSE ''"
+        " END"
+    )
+    base_sql = (
+        f"WITH src AS ("
+        f" SELECT t.id, t.trx_id, t.trx_date, t.raw_json, b.branch_name, ({norm}) AS nd"
+        f" FROM transactions t JOIN job_branches b ON b.id=t.job_branch_id"
+        f" WHERE b.job_id=?"
+        f"), buck AS ("
+        f" SELECT id, trx_id, trx_date, raw_json, branch_name,"
+        f"  CASE WHEN nd BETWEEN ? AND ? THEN nd ELSE 'other' END AS day_bucket"
+        f" FROM src"
+        f")"
+    )
+    last_bucket, last_id = None, 0
+    while True:
+        with conn() as c:
+            if last_bucket is None:
+                rows = c.execute(
+                    f"{base_sql} SELECT * FROM buck ORDER BY day_bucket, id LIMIT ?",
+                    (job_id, date_from, date_to, batch_size),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    f"{base_sql} SELECT * FROM buck"
+                    f" WHERE day_bucket > ? OR (day_bucket = ? AND id > ?)"
+                    f" ORDER BY day_bucket, id LIMIT ?",
+                    (job_id, date_from, date_to, last_bucket, last_bucket, last_id, batch_size),
+                ).fetchall()
+        if not rows:
+            return
+        for r in rows:
+            yield r
+        last_bucket = rows[-1]["day_bucket"]
+        last_id = rows[-1]["id"]
         if len(rows) < batch_size:
             return
 

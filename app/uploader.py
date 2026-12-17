@@ -86,13 +86,21 @@ class Uploader:
         try:
             s = db.get_ftp_settings()
             password = crypto.decrypt(s["password_enc"])
-            remote_name = export.ftp_filename(job)
+            rdir = ftp.remote_dir(job["pos_code"], job["account_username"])
             with tempfile.TemporaryDirectory(prefix="sla-ftp-") as td:
-                path = export.export_job(job_id, dest=Path(td) / remote_name)
-                conn = ftp.connect(s["host"], s["port"], s["username"], password)
-                remote_path, size = ftp.upload_file(
-                    conn, path, ftp.remote_dir(job["pos_code"], job["account_username"]),
-                    remote_name)
+                if export.is_daily_split(job):
+                    files = export.export_job_daily(job_id, Path(td))
+                    conn = ftp.connect(s["host"], s["port"], s["username"], password)
+                    size = 0
+                    for fname, fpath in files:
+                        _, fsize = ftp.upload_file(conn, fpath, rdir, fname)
+                        size += fsize
+                    remote_path = export.ftp_daily_summary_path(rdir, job, len(files))
+                else:
+                    remote_name = export.ftp_filename(job)
+                    path = export.export_job(job_id, dest=Path(td) / remote_name)
+                    conn = ftp.connect(s["host"], s["port"], s["username"], password)
+                    remote_path, size = ftp.upload_file(conn, path, rdir, remote_name)
             db.finish_upload(job_id, ok=True, remote_path=remote_path, size_bytes=size)
             log.info("upload job %s selesai -> %s (%s bytes)", job_id, remote_path, size)
         except ftp.FtpError as exc:

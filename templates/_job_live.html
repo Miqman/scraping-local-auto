@@ -12,6 +12,9 @@
       <span class="text-[12px] text-muted tabular-nums">dibuat {{ m.fmt_dt(job.created_at) }}</span>
       {% if job.finished_at %}<span class="text-[12px] text-muted tabular-nums">· selesai {{ m.fmt_dt(job.finished_at) }}</span>{% endif %}
       <span class="text-[12px] text-subtle tabular-nums">· {{ trx_total }} transaksi di DB</span>
+      {% if is_daily_zip %}
+      <span class="badge-neutral"><i data-lucide="calendar-days" class="w-3 h-3"></i> Per hari ({{ daily_count }} file)</span>
+      {% endif %}
       {% if upload %}
       {{ m.badge(upload.status, 'FTP: ' + upload_label.get(upload.status, upload.status)) }}
       {% elif job.auto_upload and ftp_configured and job.status in ('done', 'partial') %}
@@ -28,12 +31,15 @@
       </button>
       {% endif %}
       {% if done_count > 0 %}
-      <a href="/jobs/{{ job.id }}/export" class="btn-secondary" title="Streaming dari raw_json — presisi uang exact">
-        <i data-lucide="download" class="w-3.5 h-3.5 text-muted"></i> Export Excel
+      <a href="/jobs/{{ job.id }}/export" class="btn-secondary"
+        title="{% if is_daily_zip %}Arsip ZIP berisi {{ daily_count }} file Excel per tanggal (hari kosong tetap dibuat){% else %}Streaming dari raw_json — presisi uang exact{% endif %}">
+        <i data-lucide="{{ 'archive' if is_daily_zip else 'download' }}" class="w-3.5 h-3.5 text-muted"></i>
+        {% if is_daily_zip %}Export ZIP ({{ daily_count }} hari){% else %}Export Excel{% endif %}
       </a>
       {% else %}
       <span class="btn-secondary opacity-50 cursor-not-allowed" title="Aktif setelah minimal satu cabang selesai (E12)">
-        <i data-lucide="download" class="w-3.5 h-3.5 text-muted"></i> Export Excel
+        <i data-lucide="{{ 'archive' if is_daily_zip else 'download' }}" class="w-3.5 h-3.5 text-muted"></i>
+        {% if is_daily_zip %}Export ZIP ({{ daily_count }} hari){% else %}Export Excel{% endif %}
       </span>
       {% endif %}
       {% if ftp_configured %}
@@ -42,12 +48,12 @@
         <i data-lucide="loader-circle" class="w-3.5 h-3.5 text-muted animate-spin"></i> Mengirim…
       </span>
       {% elif not upload and done_count > 0 %}
-      <button type="button" class="btn-secondary" title="Kirim Excel job ini ke server FTP"
+      <button type="button" class="btn-secondary" title="{% if is_daily_zip %}Kirim {{ daily_count }} file Excel harian ke server FTP{% else %}Kirim Excel job ini ke server FTP{% endif %}"
         hx-post="/jobs/{{ job.id }}/upload" hx-target="#job-live" hx-swap="outerHTML">
         <i data-lucide="upload-cloud" class="w-3.5 h-3.5 text-muted"></i> Kirim FTP
       </button>
       {% elif upload and upload.status in ('failed', 'done') and done_count > 0 %}
-      <button type="button" class="btn-secondary" title="Kirim ulang Excel ke server FTP"
+      <button type="button" class="btn-secondary" title="{% if is_daily_zip %}Kirim ulang {{ daily_count }} file Excel harian ke server FTP{% else %}Kirim ulang Excel ke server FTP{% endif %}"
         hx-post="/jobs/{{ job.id }}/upload" hx-target="#job-live" hx-swap="outerHTML">
         <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-muted"></i> Kirim ulang
       </button>

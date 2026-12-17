@@ -194,21 +194,45 @@ class EsbLitePosCrawler(Crawler):
                              f"API ESB Lite {api_path} code {data.get('code')}: {str(data.get('message'))[:120]}")
         return data
 
-    # ---------- gate (reCAPTCHA invisible vs interaktif, pola loyverse) ----------
+    # ---------- gate (reCAPTCHA invisible vs interaktif, pola loyverse + siberpos) ----------
+    def _authenticated(self, page) -> bool:
+        if self.auth_key:
+            return True
+        url = (page.url or "").lower()
+        return ("poslite.esb.co.id" in url
+                and "/login" not in url
+                and "/cdn-cgi/" not in url
+                and bool(self._read_auth(page).get("authKey")))
+
     def _recaptcha_interactive(self, page) -> bool:
+        """Iframe recaptcha terlihat & berukuran challenge = butuh user.
+        Badge invisible/v3 (size=invisible / .grecaptcha-badge) bukan gate."""
         try:
             loc = page.locator('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]')
             for i in range(loc.count()):
                 frame = loc.nth(i)
-                if frame.is_visible():
-                    box = frame.bounding_box()
-                    if box and box["width"] >= 50 and box["height"] >= 50:
-                        return True
+                if not frame.is_visible():
+                    continue
+                src = (frame.get_attribute("src") or "").lower()
+                if "size=invisible" in src:
+                    continue
+                try:
+                    if frame.evaluate("el => !!el.closest('.grecaptcha-badge')"):
+                        continue
+                except Exception:
+                    pass
+                box = frame.bounding_box()
+                if box and box["width"] >= 50 and box["height"] >= 50:
+                    return True
         except Exception:
             pass
         return False
 
     def gate_active(self, page, ctx=None) -> bool:
+        """Sesi sudah login (authKey teradopsi / storage di luar /login) bukan gate:
+        iframe reCAPTCHA sisa SPA Angular di dashboard tidak boleh menahan job."""
+        if self._authenticated(page):
+            return False
         url = (page.url or "").lower()
         if "poslite.esb.co.id" in url and "/login" in url:
             return self._recaptcha_interactive(page)
@@ -251,6 +275,9 @@ class EsbLitePosCrawler(Crawler):
         return ""
 
     def login(self, ctx: CrawlContext, username: str, password: str) -> None:
+        self.auth_key = ""
+        self.api_token = ""
+        self.company_group_id = ""
         ctx.page.set_default_timeout(60000)
         page = ctx.page
         resp = ctx.session.goto(LOGIN_URL)
@@ -424,6 +451,47 @@ def _self_check() -> None:
     assert _norm(1250000.0) == "1250000" and _norm("1250.50") == "1250.50" and _norm(None) == ""
     assert _parse_dt("15/11/2026 10:00") == "2026-11-15 10:00"
     assert _parse_dt("2026-11-15") == "2026-11-15"
+
+    # regresi stuck MENUNGGU USER pasca-login (iframe reCAPTCHA sisa SPA Angular)
+    class FakeFrame:
+        def __init__(self, visible, box, src="", in_badge=False):
+            self._v, self._b, self._src, self._badge = visible, box, src, in_badge
+        def is_visible(self): return self._v
+        def bounding_box(self): return self._b
+        def get_attribute(self, name): return self._src if name == "src" else ""
+        def evaluate(self, script): return self._badge
+
+    class FakeLoc:
+        def __init__(self, frames): self._frames = frames
+        def count(self): return len(self._frames)
+        def nth(self, i): return self._frames[i]
+
+    class FakePage:
+        def __init__(self, url, auth=None, frames=None, gated_hit=False):
+            self.url, self._auth, self._frames, self._hit = url, auth or {}, frames or [], gated_hit
+        def locator(self, sel): return FakeLoc(self._frames)
+        def evaluate(self, script, *args):
+            if "localStorage" in script:
+                return self._auth
+            return {"href": self.url, "hit": self._hit}
+
+    c = EsbLitePosCrawler()
+    badge = FakeFrame(True, {"width": 256, "height": 60}, "https://www.google.com/recaptcha/api2/anchor?size=invisible", True)
+    bframe = FakeFrame(True, {"width": 400, "height": 580}, "https://www.google.com/recaptcha/api2/bframe")
+    dash_leftover = FakePage("https://poslite.esb.co.id/dashboard", auth={"authKey": "k1"}, frames=[badge], gated_hit=True)
+    # 1. pasca-login (auth_key teradopsi) -> bukan gate meski iframe recaptcha tersisa
+    c.auth_key = "k1"
+    assert c.gate_active(dash_leftover) is False
+    assert c.gate_active(FakePage("https://poslite.esb.co.id/login", frames=[badge])) is False
+    # 2. pasca-solve captcha di wait_gate_clear (storage sudah ada authKey, keluar /login) -> bukan gate
+    c.auth_key = ""
+    assert c.gate_active(dash_leftover) is False
+    # 3. di /login: badge invisible bukan gate, challenge bframe interaktif tetap gate
+    assert c.gate_active(FakePage("https://poslite.esb.co.id/login", frames=[badge])) is False
+    assert c.gate_active(FakePage("https://poslite.esb.co.id/login", frames=[badge, bframe])) is True
+    # 4. belum login + halaman challenge Cloudflare -> tetap gate
+    cf_page = FakePage("https://poslite.esb.co.id/cdn-cgi/challenge-platform/x", auth={"authKey": "stale"}, gated_hit=True)
+    assert c.gate_active(cf_page) is True
     print("esblitepos crawler self_check ok")
 
 

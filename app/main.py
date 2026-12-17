@@ -27,7 +27,7 @@ scheduler = Scheduler()
 uploader = Uploader()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["pos_registry"] = crawlers.REGISTRY
-templates.env.globals["app_version"] = "v0.2.1"
+templates.env.globals["app_version"] = "v0.2.2"
 
 
 def _local_dt(iso: str) -> str:
@@ -261,6 +261,7 @@ async def create_job(request: Request):
     date_to = str(form.get("date_to", ""))
     raw_branches = form.getlist("branches")
     auto_upload = form.get("auto_upload") == "1"
+    split_daily = form.get("split_daily") == "1"
     account = db.get_account(account_id)
     error = None
     if account is None:
@@ -279,7 +280,8 @@ async def create_job(request: Request):
     if error:
         form_state = {"account_id": account_id, "date_from": date_from,
                       "date_to": date_to, "branches": raw_branches,
-                      "auto_upload": "1" if auto_upload else ""}
+                      "auto_upload": "1" if auto_upload else "",
+                      "split_daily": "1" if split_daily else "0"}
         return render(request, "_job_form.html", status_code=422,
                       error=error, **_job_form_ctx(request, form=form_state))
     branches = _parse_branch_pairs(raw_branches)
@@ -287,7 +289,7 @@ async def create_job(request: Request):
         # Inisialisasi katalog jika akun belum punya; jika sudah ada, jangan timpa selected jadwal
         db.save_account_branches(account_id, branches, default_selected=not db.list_account_branches(account_id))
     job_id = db.create_job(account_id, account["pos_code"], date_from, date_to, branches,
-                           auto_upload=auto_upload)
+                           auto_upload=auto_upload, split_daily=split_daily)
     resp = PlainTextResponse("", status_code=200)
     resp.headers["HX-Redirect"] = f"/jobs/{job_id}"
     return resp
@@ -314,6 +316,8 @@ def _live_ctx(request: Request, job_id: int, preview_page: int = 1):
             "upload": db.get_upload(job_id),
             "ftp_configured": db.ftp_configured(),
             "ftp_remote_dir": ftp.remote_dir(job["pos_code"], job["account_username"]),
+            "is_daily_zip": export.is_daily_split(job),
+            "daily_count": len(export.iter_dates(job["date_from"], job["date_to"])),
             "active_page": "dashboard"}
 
 
@@ -415,15 +419,21 @@ def export_excel(request: Request, job_id: int):
     if not any(b["status"] == "done" for b in branches):
         raise HTTPException(409, "Export aktif setelah minimal satu cabang selesai (E12)")
     td = tempfile.mkdtemp(prefix="sla-dl-")
-    fname = export.ftp_filename(job, branches)
     try:
-        path = export.export_job(job_id, dest=Path(td) / fname)
+        if export.is_daily_split(job):
+            fname = export.zip_filename(job, branches)
+            path = export.export_job_zip(job_id, dest=Path(td) / fname, branches=branches)
+            media_type = "application/zip"
+        else:
+            fname = export.ftp_filename(job, branches)
+            path = export.export_job(job_id, dest=Path(td) / fname)
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     except Exception:
         shutil.rmtree(td, ignore_errors=True)
         raise
     return FileResponse(
         path, filename=fname,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        media_type=media_type,
         background=BackgroundTask(shutil.rmtree, td, True),
     )
 
