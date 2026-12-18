@@ -83,6 +83,7 @@ class Uploader:
         row = db.get_upload(job_id)
         attempts = (row["attempts"] if row else 0) + 1  # termasuk kegagalan ini
         conn = None
+        password = ""
         try:
             s = db.get_ftp_settings()
             password = crypto.decrypt(s["password_enc"])
@@ -104,9 +105,9 @@ class Uploader:
             db.finish_upload(job_id, ok=True, remote_path=remote_path, size_bytes=size)
             log.info("upload job %s selesai -> %s (%s bytes)", job_id, remote_path, size)
         except ftp.FtpError as exc:
-            self._fail(job_id, exc.code, exc.message, attempts)
+            self._fail(job_id, exc.code, exc.message, attempts, job=job, secret=password)
         except Exception as exc:
-            self._fail(job_id, "unknown", str(exc), attempts)
+            self._fail(job_id, "unknown", str(exc), attempts, job=job, secret=password)
         finally:
             if conn is not None:
                 try:
@@ -114,15 +115,23 @@ class Uploader:
                 except Exception:
                     pass
 
-    def _fail(self, job_id: int, code: str, msg: str, attempts: int) -> None:
+    def _fail(self, job_id: int, code: str, msg: str, attempts: int, job=None, secret: str = "") -> None:
         """Backoff index attempts-1; auth/ftp atau attempts>=5 -> terminal (retry_at None)."""
         retry_at = None
         if code not in ("auth", "ftp") and attempts < 5:
             delay = BACKOFF_S[min(attempts - 1, len(BACKOFF_S) - 1)]
             retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
-        error = crypto.redact(f"[{code}] {msg}")
+        error = crypto.redact(f"[{code}] {msg}", secrets=(secret,) if secret else ())
         db.finish_upload(job_id, ok=False, error=error, retry_at=retry_at)
+        if attempts == 1 or retry_at is None:
+            j = job or db.get_job(job_id)
+            db.record_error_event(
+                "ftp", job_id,
+                j["pos_code"] if j else "",
+                j["account_label"] if j else "",
+                "ftp", code, error,
+            )
         log.warning("upload job %s gagal: %s (retry_at=%s)", job_id, error, retry_at)
 
 

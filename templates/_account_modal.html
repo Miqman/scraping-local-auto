@@ -11,18 +11,43 @@
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       {% if account %}<input type="hidden" name="id" value="{{ account.id }}">{% endif %}
       <div>
-        <label class="block text-xs font-semibold text-ink mb-1.5" for="acc-pos">POS</label>
-        <div class="relative">
-          <select id="acc-pos" name="pos_code" class="control w-full pl-3 pr-8 appearance-none cursor-pointer" {% if account %}disabled{% endif %}>
-            {% for p in pos_list %}
-            <option value="{{ p.code }}" {% if p.code == pos_code %}selected{% endif %}>
-              {{ p.name }}{% if not p.available %} ({{ p.milestone }}){% endif %}
-            </option>
-            {% endfor %}
-          </select>
-          <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+        <label class="block text-xs font-semibold text-ink mb-1.5" for="modal-pos-trigger">POS</label>
+        {% set sel_pos_meta = (pos_list | selectattr('code', 'equalto', pos_code) | list | first) %}
+        {% if account %}
+        <input type="hidden" name="pos_code" value="{{ account.pos_code }}">
+        <button type="button" id="modal-pos-trigger" disabled
+          class="control w-full pl-3 pr-8 text-left opacity-50 disabled:cursor-not-allowed flex items-center justify-between gap-2">
+          <span class="truncate">{{ sel_pos_meta.name if sel_pos_meta else account.pos_code }}</span>
+        </button>
+        {% else %}
+        <div class="relative" data-pos-combo>
+          <input type="hidden" id="modal-acc-pos" name="pos_code" data-pos-input value="{{ pos_code }}">
+          <button type="button" id="modal-pos-trigger" data-pos-trigger aria-haspopup="listbox" aria-expanded="false"
+            class="control w-full pl-3 pr-8 text-left font-medium cursor-pointer flex items-center justify-between gap-2">
+            <span data-pos-label class="truncate">{{ sel_pos_meta.name if sel_pos_meta else 'Pilih POS…' }}</span>
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+          </button>
+          <div data-pos-menu class="hidden absolute left-0 mt-1.5 w-full z-30 card shadow-modal overflow-hidden">
+            <div class="p-2 border-b border-hairline relative">
+              <i data-lucide="search" class="w-3.5 h-3.5 text-subtle absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              <input type="text" data-pos-filter placeholder="Cari nama atau kode POS…" autocomplete="off"
+                class="control w-full h-8 pl-8 pr-2.5 text-[12px]" aria-label="Cari POS">
+            </div>
+            <div class="max-h-60 overflow-y-auto py-1" role="listbox">
+              {% for p in pos_list %}
+              <button type="button" role="option"
+                data-pos-item="{{ (p.name ~ ' ' ~ p.code) | lower }}"
+                data-pos-value="{{ p.code }}" data-pos-text="{{ p.name }}"
+                class="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-surface-hover transition-colors cursor-pointer {{ 'bg-primary-subtle text-primary font-semibold' if p.code == pos_code else 'text-ink' }}">
+                <span class="truncate">{{ p.name }} <span class="font-mono text-[11px] text-subtle">{{ p.code }}</span></span>
+                {% if not p.available %}<span class="text-[11px] text-subtle shrink-0">{{ p.milestone }}</span>{% endif %}
+              </button>
+              {% endfor %}
+              <div data-pos-empty class="hidden px-3 py-4 text-center text-[12px] text-subtle">POS tidak ditemukan</div>
+            </div>
+          </div>
         </div>
-        {% if account %}<input type="hidden" name="pos_code" value="{{ account.pos_code }}">{% endif %}
+        {% endif %}
       </div>
       <div>
         <label class="block text-xs font-semibold text-ink mb-1.5" for="acc-label">Label merchant</label>

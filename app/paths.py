@@ -49,5 +49,9 @@ def keyfile_path() -> Path:
     return data_dir() / "master.key"
 
 
+def log_path() -> Path:
+    return data_dir() / "app.log"
+
+
 STATIC_DIR = PROJECT_ROOT / "static"
 TEMPLATES_DIR = PROJECT_ROOT / "templates"

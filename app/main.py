@@ -2,11 +2,16 @@
 Bind hanya 127.0.0.1 (S1). Status live via polling 2 detik; DB = sumber kebenaran.
 """
 import logging
+import platform
 import shutil
+import sys
 import tempfile
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
@@ -16,7 +21,7 @@ from starlette.background import BackgroundTask
 
 import crawlers
 from . import browser, crypto, db, demo_pos, export, ftp, plugins, security
-from .paths import STATIC_DIR, TEMPLATES_DIR, profile_dir
+from .paths import STATIC_DIR, TEMPLATES_DIR, log_path, profile_dir
 from .runner import ENV_PARALLEL, MAX_ATTEMPTS, MAX_PARALLEL_LIMIT, Runner, get_max_parallel
 from .scheduler import MIN_INTERVAL, Scheduler
 from .uploader import Uploader
@@ -27,7 +32,7 @@ scheduler = Scheduler()
 uploader = Uploader()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["pos_registry"] = crawlers.REGISTRY
-templates.env.globals["app_version"] = "v0.2.2"
+templates.env.globals["app_version"] = "v0.2.3"
 
 
 def _local_dt(iso: str) -> str:
@@ -93,10 +98,30 @@ def _seed_demo():
     log.info("seed demo: akun + 3 job riwayat")
 
 
+class _RedactingFormatter(logging.Formatter):
+    def format(self, record):
+        return crypto.redact(super().format(record))
+
+
+def _setup_file_logging() -> None:
+    """Log runtime rolling ke data/app.log (2MB x 2, redacted) agar crash di exe terekam."""
+    root = logging.getLogger()
+    if any(getattr(h, "_sla_file", False) for h in root.handlers):
+        return
+    try:
+        fh = RotatingFileHandler(log_path(), maxBytes=2 * 1024 * 1024, backupCount=2, encoding="utf-8")
+        fh.setFormatter(_RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        fh._sla_file = True
+        root.addHandler(fh)
+    except OSError:
+        log.warning("tidak bisa membuka file log %s", log_path())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _setup_file_logging()
     db.init()
     n = db.recover_interrupted()
     if n:
@@ -443,14 +468,73 @@ def job_errors(request: Request, job_id: int):
     job = db.get_job(job_id)
     if job is None:
         raise HTTPException(404, "Job tidak ditemukan")
-    lines = [f"Job #{job_id} · {job['pos_code']} · {job['account_label']}",
-             f"Rentang: {job['date_from']} s/d {job['date_to']} · Status: {job['status']}", ""]
-    for br in db.get_branches(job_id):
-        if br["error"]:
-            lines.append(f"Cabang {br['branch_name']} ({br['branch_key']}) · attempt {br['attempts']}/{MAX_ATTEMPTS}")
-            lines.append(crypto.redact(br["error"]))
-            lines.append("")
-    return PlainTextResponse("\n".join(lines) or "Tidak ada error tercatat.")
+    plug = plugins.PLUGINS.get(job["pos_code"])
+    if plug:
+        src_pos = f"plugin v{plug.get('version') or '?'}" + (" override" if plug.get("override") else "")
+    else:
+        src_pos = "bawaan"
+    mode = "headless" if browser.HEADLESS else "headed"
+    ver = templates.env.globals.get("app_version", "")
+    lines = [
+        "=== Laporan Error · Scraping Lokal Otomatis ===",
+        f"Versi App : {ver} ({platform.system()} {platform.release()} · Python {platform.python_version()} · {mode})",
+        f"Waktu     : {_local_dt(job['finished_at'] or job['created_at'])}",
+        f"Job       : #{job_id:04d} · {job['pos_code']} ({src_pos}) · {job['account_label']}",
+        f"Rentang   : {job['date_from']} s/d {job['date_to']} · Status: {job['status']}",
+        "",
+    ]
+    branches = db.get_branches(job_id)
+    br_errs = [b for b in branches if b["error"]]
+    has_any = False
+    job_err = (job["error"] or "").strip() if "error" in job.keys() else ""
+    job_trace = (job["trace"] or "").strip() if "trace" in job.keys() else ""
+    if job_err and not br_errs:
+        has_any = True
+        lines.append("[Error Level Job]")
+        lines.append(job_err)
+        if job_trace:
+            lines.append(job_trace)
+        lines.append("")
+    for br in br_errs:
+        has_any = True
+        lines.append(f"[Cabang: {br['branch_name']} ({br['branch_key']}) · attempt {br['attempts']}/{MAX_ATTEMPTS}]")
+        lines.append(br["error"])
+        btrace = (br["trace"] or "").strip() if "trace" in br.keys() else ""
+        if btrace:
+            lines.append(btrace)
+        lines.append("")
+    up = db.get_upload(job_id)
+    if up is not None and up["error"]:
+        has_any = True
+        lines.append(f"[Upload FTP · attempt {up['attempts']}/5 · status {up['status']}]")
+        lines.append(up["error"])
+        lines.append("")
+    if not has_any:
+        lines.append("Tidak ada error tercatat.")
+    return PlainTextResponse(crypto.redact("\n".join(lines)))
+
+
+@app.get("/api/error-alerts")
+def api_error_alerts(after_id: Optional[int] = None):
+    """Polling ringan untuk popup notifikasi error pojok kanan bawah."""
+    if after_id is None:
+        return JSONResponse({"latest_id": db.latest_error_event_id(), "events": []})
+    rows = db.list_error_events_after(after_id, limit=5)
+    events = [{
+        "id": r["id"],
+        "kind": r["kind"],
+        "job_id": r["job_id"],
+        "pos_code": r["pos_code"],
+        "account_label": r["account_label"],
+        "stage": r["stage"],
+        "code": r["code"],
+        "summary": crypto.redact(r["summary"]),
+        "created_at": _local_dt(r["created_at"]),
+        "copy_url": f"/jobs/{r['job_id']}/errors.txt" if r["job_id"] else "/settings/app-log",
+        "detail_url": f"/jobs/{r['job_id']}" if r["job_id"] else "/settings",
+    } for r in rows]
+    latest = rows[-1]["id"] if rows else int(after_id)
+    return JSONResponse({"latest_id": latest, "events": events})
 
 
 @app.get("/jobs/{job_id}/delete-confirm", response_class=HTMLResponse)
@@ -641,9 +725,14 @@ async def save_schedule_branches(request: Request, account_id: int):
 @app.get("/accounts/modal", response_class=HTMLResponse)
 def account_modal(request: Request, id: int = 0, pos: str = ""):
     account = db.get_account(id) if id else None
+    if account is not None:
+        pos_code = account["pos_code"]
+    elif pos in crawlers.BY_CODE:
+        pos_code = pos
+    else:
+        pos_code = crawlers.REGISTRY[0].code if crawlers.REGISTRY else ""
     return render(request, "_account_modal.html", account=account,
-                  pos_code=account["pos_code"] if account else pos,
-                  pos_list=crawlers.REGISTRY)
+                  pos_code=pos_code, pos_list=crawlers.REGISTRY)
 
 
 @app.post("/accounts")
@@ -763,36 +852,43 @@ async def save_ftp(request: Request):
     if not 1 <= port <= 65535:
         hx_trigger(headers, {"toast": {"msg": "Port FTP harus 1–65535", "kind": "error"}})
         return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    raw_pw = str(form.get("password") or "")
     enc = crypto.encrypt(password) if password else None  # kosong = pertahankan password lama
     db.set_ftp_settings(host, port, username, enc)
-    hx_trigger(headers, {"toast": {"msg": "Koneksi FTP tersimpan" +
-                                   (" (password baru terenkripsi)" if password else ""),
-                                   "kind": "success"}, "refreshFtpHistory": True})
+    if db.ftp_configured():
+        hx_trigger(headers, {"toast": {"msg": "Koneksi FTP tersimpan" +
+                                       (" (password baru terenkripsi)" if raw_pw else ""),
+                                       "kind": "success"}, "refreshFtpHistory": True})
+    else:
+        hx_trigger(headers, {"toast": {"msg": "Host/port tersimpan, tetapi password FTP belum diisi — status masih Belum lengkap",
+                                       "kind": "warning"}, "refreshFtpHistory": True})
     return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
 
 
-@app.post("/ftp/test", response_class=HTMLResponse)
+@app.post("/ftp/test", response_class=PlainTextResponse)
 async def test_ftp(request: Request):
     form = await request.form()
     host, port, username, password = _ftp_form_values(form)
+    raw_pw = str(form.get("password") or "")
     headers = {}
     if not host or not 1 <= port <= 65535:
         hx_trigger(headers, {"toast": {"msg": "Isi host dan port (1–65535) dulu", "kind": "error"}})
-        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+        return PlainTextResponse("", status_code=200, headers=headers)
     if not password:
         hx_trigger(headers, {"toast": {"msg": "Password FTP belum diisi — tes butuh kredensial lengkap",
                                        "kind": "error"}})
-        return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+        return PlainTextResponse("", status_code=200, headers=headers)
     try:
         ftp.test_connection(host, port, username, password)  # tidak menyimpan apa pun
-        hx_trigger(headers, {"toast": {"msg": f"Tes koneksi OK — {host}:{port} sebagai {username}",
+        hint = " Klik Simpan untuk menyimpan." if (raw_pw or not db.ftp_configured()) else ""
+        hx_trigger(headers, {"toast": {"msg": f"Tes koneksi OK — {host}:{port} sebagai {username}.{hint}",
                                        "kind": "success"}})
     except ftp.FtpError as exc:
         hx_trigger(headers, {"toast": {"msg": crypto.redact(f"Tes koneksi gagal [{exc.code}] {exc.message}"),
                                        "kind": "error"}})
     except Exception as exc:
         hx_trigger(headers, {"toast": {"msg": crypto.redact_exc(exc), "kind": "error"}})
-    return render(request, "_ftp_config.html", headers=headers, **_ftp_ctx())
+    return PlainTextResponse("", status_code=200, headers=headers)
 
 
 @app.get("/partials/ftp-history", response_class=HTMLResponse)
@@ -888,6 +984,69 @@ def delete_plugin(request: Request, code: str):
            f"POS {code} dihapus — akun terkait tidak bisa job baru sampai file diimport lagi")
     hx_trigger(headers, {"toast": {"msg": msg, "kind": "success"}, "refreshPlugins": True})
     return render(request, "_plugins_table.html", headers=headers, **_plugins_ctx())
+
+
+# ================= Pengaturan aplikasi =================
+
+def _settings_ctx() -> dict:
+    return {
+        "max_parallel": get_max_parallel(),
+        "max_parallel_limit": MAX_PARALLEL_LIMIT,
+        "max_parallel_env": bool(ENV_PARALLEL),
+    }
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    return render(request, "settings.html", active_page="settings", **_settings_ctx())
+
+
+@app.post("/settings/parallel", response_class=HTMLResponse)
+async def save_settings_parallel(request: Request):
+    form = await request.form()
+    headers = {}
+    if ENV_PARALLEL:
+        hx_trigger(headers, {"toast": {"msg": f"Dikunci env SLA_MAX_PARALLEL={get_max_parallel()}", "kind": "error"}})
+        return render(request, "_settings_parallel.html", headers=headers, **_settings_ctx())
+    try:
+        val = int(str(form.get("max_parallel", "")).strip())
+    except ValueError:
+        val = 0
+    if not 1 <= val <= MAX_PARALLEL_LIMIT:
+        hx_trigger(headers, {"toast": {"msg": f"Maks paralel harus 1–{MAX_PARALLEL_LIMIT}", "kind": "error"}})
+        return PlainTextResponse("", status_code=422, headers=headers)
+    db.set_setting("max_parallel", str(val))
+    hx_trigger(headers, {"toast": {"msg": f"Maks scraping bersamaan diubah ke {val} browser (berlaku langsung)",
+                                   "kind": "success"}})
+    return render(request, "_settings_parallel.html", headers=headers, **_settings_ctx())
+
+
+@app.get("/settings/app-log", response_class=PlainTextResponse)
+def settings_app_log():
+    """100 baris terakhir data/app.log (redacted) + info lingkungan utk debugging developer."""
+    ver = templates.env.globals.get("app_version", "")
+    mode = "headless" if browser.HEADLESS else "headed"
+    plug_list = ", ".join(
+        f"{p['code']}@v{p.get('version') or '?'}" + ("*" if p.get("override") else "")
+        for p in plugins.list_plugins() if not p.get("error")
+    ) or "(tidak ada)"
+    header = [
+        "=== Log Aplikasi · Scraping Lokal Otomatis ===",
+        f"Versi App : {ver} ({platform.system()} {platform.release()} · Python {platform.python_version()} · {mode})",
+        f"Plugin    : {plug_list}",
+        "",
+    ]
+    lp = log_path()
+    tail = []
+    if lp.exists():
+        try:
+            with open(lp, encoding="utf-8", errors="replace") as f:
+                tail = [line.rstrip("\r\n") for line in deque(f, maxlen=100)]
+        except OSError as exc:
+            tail = [f"(gagal membaca {lp.name}: {exc})"]
+    if not tail:
+        tail = ["(belum ada catatan di app.log)"]
+    return PlainTextResponse(crypto.redact("\n".join(header + tail)))
 
 
 @app.get("/healthz")

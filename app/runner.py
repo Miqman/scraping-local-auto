@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import threading
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from app import browser, crypto, db
@@ -95,13 +96,42 @@ class Runner:
             log.info("job %s mulai (pos=%s akun=%s)", job["id"], job["pos_code"], job["account_id"])
 
 
-def _fail_remaining(job_id: int, code: str, message: str, attempts: int = 1):
-    from app.crypto import redact
-    msg = f"[{code}] {redact(message)}"
+def _diag_trace(ctx, stage: str, exc: BaseException = None, secret: str = "") -> str:
+    """Kumpulkan konteks aman (tahap, URL akhir, traceback singkat utk error tak terduga)."""
+    secs = (secret,) if secret else ()
+    lines = [f"Tahap: {stage}"]
+    if ctx is not None and getattr(ctx, "page", None) is not None:
+        try:
+            url = getattr(ctx.page, "url", "")
+            if url:
+                lines.append(f"URL Akhir: {crypto.redact(str(url), secrets=secs)}")
+        except Exception:
+            pass
+    if exc is not None:
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip().splitlines()
+        if tb:
+            lines.append("Traceback:")
+            lines.extend(tb[-20:])
+    return crypto.redact("\n".join(lines), secrets=secs)[:4000]
+
+
+def _extract_code(err: str) -> str:
+    if err and err.startswith("[") and "]" in err:
+        return err[1:err.index("]")] or "unknown"
+    return "unknown"
+
+
+def _fail_remaining(job_id: int, code: str, message: str, attempts: int = 1,
+                    trace: str = "", secret: str = ""):
+    secs = (secret,) if secret else ()
+    msg = f"[{code}] {crypto.redact(message, secrets=secs)}"
+    clean_trace = crypto.redact(trace, secrets=secs)[:4000] if trace else ""
+    db.set_job_error(job_id, msg, clean_trace)
     for br in db.get_branches(job_id):
         if br["status"] != "done":
             db.set_branch_status(br["id"], "failed", error=msg,
-                                 attempts=max(br["attempts"], attempts))
+                                 attempts=max(br["attempts"], attempts),
+                                 trace=clean_trace)
     db.refresh_job_status(job_id)
 
 
@@ -114,19 +144,24 @@ def run_job(job_id: int, runner: Runner) -> None:
     job = db.get_job(job_id)
     if job is None:
         return
+    db.clear_job_error(job_id)
     account = db.get_account(job["account_id"])
     if account is None:
-        _fail_remaining(job_id, "unknown", "Akun merchant sudah dihapus")
+        _fail_remaining(job_id, "unknown", "Akun merchant sudah dihapus", trace="Tahap: prepare")
+        _finalize(job_id)
         return
     try:
         crawler = get_crawler(job["pos_code"])
     except KeyError as exc:
-        _fail_remaining(job_id, "unknown", str(exc))
+        _fail_remaining(job_id, "unknown", str(exc), trace="Tahap: prepare")
+        _finalize(job_id)
         return
     try:
         password = crypto.decrypt(account["password_enc"])
     except Exception as exc:
-        _fail_remaining(job_id, "unknown", f"Kredensial tidak bisa didekripsi: {exc}")
+        _fail_remaining(job_id, "unknown", f"Kredensial tidak bisa didekripsi: {exc}",
+                        trace=_diag_trace(None, "prepare", exc))
+        _finalize(job_id)
         return
 
     try:
@@ -138,19 +173,22 @@ def run_job(job_id: int, runner: Runner) -> None:
                 job = db.get_job(job_id)
                 if job is None:
                     return
+                db.clear_job_error(job_id)
                 ctx.job_id, ctx.branch_id = job_id, None
                 job_id = _run_in_session(crawler, ctx, job, account, password, login)
                 login = False
     # gagal di luar _run_in_session (launch browser / antar job): job_id = job yang sedang dipegang
     except browser.BrowserDead as exc:
-        _fail_remaining(job_id, "browser", str(exc))
+        _fail_remaining(job_id, "browser", str(exc), trace=_diag_trace(None, "launch", secret=password), secret=password)
         _finalize(job_id)
     except CrawlError as exc:
-        _fail_remaining(job_id, exc.code, str(exc))
+        _fail_remaining(job_id, exc.code, str(exc), trace=_diag_trace(None, "launch", secret=password), secret=password)
         _finalize(job_id)
     except Exception as exc:
-        log.exception("job %s error tak terduga", job_id)
-        _fail_remaining(job_id, "unknown", crypto.redact_exc(exc))
+        trace = _diag_trace(None, "launch", exc, secret=password)
+        msg = crypto.redact_exc(exc, secrets=(password,))
+        log.error("job %s error tak terduga: %s\n%s", job_id, msg, trace)
+        _fail_remaining(job_id, "unknown", msg, trace=trace, secret=password)
         _finalize(job_id)
 
 
@@ -160,23 +198,28 @@ def _run_in_session(crawler, ctx, job, account, password, login: bool):
     job_id = job["id"]
     sess = ctx.session
     can_chain = False
+    stage = "login" if login else "list_branches"
     try:
         if login:
             try:
                 _login(crawler, ctx, account["username"], password)
             except CrawlError as exc:
-                _fail_remaining(job_id, exc.code, str(exc))
+                _fail_remaining(job_id, exc.code, str(exc),
+                                trace=_diag_trace(ctx, "login", secret=password), secret=password)
                 return None
         branches = db.get_branches(job_id)
         if not branches:
+            stage = "list_branches"
             # PRD §6: cabang di-fetch otomatis setelah login pertama
             try:
                 fetched = crawler.list_branches(ctx)
             except CrawlError as exc:
-                _fail_remaining(job_id, exc.code, str(exc))
+                _fail_remaining(job_id, exc.code, str(exc),
+                                trace=_diag_trace(ctx, "list_branches", secret=password), secret=password)
                 return None
             if not fetched:
-                _fail_remaining(job_id, "ui_changed", "POS mengembalikan daftar cabang kosong")
+                _fail_remaining(job_id, "ui_changed", "POS mengembalikan daftar cabang kosong",
+                                trace=_diag_trace(ctx, "list_branches", secret=password), secret=password)
                 return None
             if len(fetched) > 1:
                 db.save_account_branches(account["id"], fetched, default_selected=False)
@@ -186,21 +229,27 @@ def _run_in_session(crawler, ctx, job, account, password, login: bool):
             db.save_account_branches(account["id"], fetched, default_selected=True)
             db.insert_branches(job_id, fetched)
             branches = db.get_branches(job_id)
+        stage = "scrape_branch"
         for br in branches:
             if br["status"] == "done":
                 continue  # W3: hasil sukses tidak diulang
             if not sess.alive:
-                _fail_remaining(job_id, "browser", "Browser ditutup atau crash di tengah job")
+                _fail_remaining(job_id, "browser", "Browser ditutup atau crash di tengah job",
+                                trace=_diag_trace(ctx, "scrape_branch", secret=password), secret=password)
                 return None
             _run_branch(crawler, ctx, job, br, account["username"], password)
         can_chain = sess.alive
     except browser.BrowserDead as exc:
-        _fail_remaining(job_id, "browser", str(exc))
+        _fail_remaining(job_id, "browser", str(exc),
+                        trace=_diag_trace(ctx, stage, secret=password), secret=password)
     except CrawlError as exc:
-        _fail_remaining(job_id, exc.code, str(exc))
+        _fail_remaining(job_id, exc.code, str(exc),
+                        trace=_diag_trace(ctx, stage, secret=password), secret=password)
     except Exception as exc:
-        log.exception("job %s error tak terduga", job_id)
-        _fail_remaining(job_id, "unknown", crypto.redact_exc(exc))
+        trace = _diag_trace(ctx, stage, exc, secret=password)
+        msg = crypto.redact_exc(exc, secrets=(password,))
+        log.error("job %s error tak terduga: %s\n%s", job_id, msg, trace)
+        _fail_remaining(job_id, "unknown", msg, trace=trace, secret=password)
     finally:
         _finalize(job_id)
     if not can_chain or (ctx.runner is not None and ctx.runner._stop):
@@ -214,7 +263,7 @@ def _run_in_session(crawler, ctx, job, account, password, login: bool):
 
 
 def _finalize(job_id: int) -> None:
-    """Status akhir job dari cabang; cegah zombie; prune job lama bila done."""
+    """Status akhir job dari cabang; cegah zombie; prune job lama bila done; catat alert error."""
     cur_job = db.get_job(job_id)
     if cur_job is None:
         return
@@ -232,11 +281,19 @@ def _finalize(job_id: int) -> None:
         db.refresh_job_status(job_id)
     if db.get_job(job_id)["status"] in db.JOB_ACTIVE and not db.get_branches(job_id):
         db.set_job_status(job_id, "failed")  # gagal sebelum cabang ada: jangan zombie
-    final_status = db.get_job(job_id)["status"]
+    final_job = db.get_job(job_id)
+    final_status = final_job["status"]
     if final_status == "done":
         pruned = db.prune_superseded_jobs(job_id)
         if pruned:
             log.info("job %s menggantikan %d job lama pada rentang sama", job_id, pruned)
+    elif final_status in ("failed", "partial"):
+        br_errs = [b["error"] for b in db.get_branches(job_id) if b["error"]]
+        first_err = br_errs[0] if br_errs else (final_job["error"] or "[unknown] Job gagal tanpa detail")
+        db.record_error_event(
+            "scrape", job_id, final_job["pos_code"], final_job["account_label"],
+            "scrape_branch" if br_errs else "job", _extract_code(first_err), first_err,
+        )
     log.info("job %s selesai: %s", job_id, final_status)
 
 
@@ -246,17 +303,19 @@ def _run_branch(crawler, ctx, job, br, username, password):
     attempts = br["attempts"]
     relogins = 0
     error = None
+    trace = ""
     while attempts < MAX_ATTEMPTS:
         attempts += 1
-        db.set_branch_status(bid, "running", attempts=attempts, error="", executing=True)
+        db.set_branch_status(bid, "running", attempts=attempts, error="", trace="", executing=True)
         try:
             for batch in crawler.scrape_branch(ctx, br["branch_key"], job["date_from"], job["date_to"]):
                 db.upsert_transactions(bid, batch)  # commit per batch; dedup per akun lintas job
             count = db.get_branch(bid)["trx_count"]
-            db.set_branch_status(bid, "done", trx_count=count, error="", executing=True)
+            db.set_branch_status(bid, "done", trx_count=count, error="", trace="", executing=True)
             return
         except CrawlError as exc:
             error = exc
+            trace = _diag_trace(ctx, "scrape_branch", secret=password)
             if exc.code == "auth":
                 break  # E4/S7: tanpa auto-retry, cegah lockout
             if exc.code in ("user_timeout", "ui_changed"):
@@ -270,6 +329,7 @@ def _run_branch(crawler, ctx, job, br, username, password):
                     continue
                 except CrawlError as lexc:
                     error = lexc
+                    trace = _diag_trace(ctx, "login", secret=password)
                     break
             if attempts < MAX_ATTEMPTS:
                 continue
@@ -280,10 +340,14 @@ def _run_branch(crawler, ctx, job, br, username, password):
             wrapped = browser._wrap_pw(exc)
             if isinstance(wrapped, browser.BrowserDead):
                 raise wrapped from exc  # E2: driver mati di tengah operasi crawler
-            error = CrawlError("unknown", crypto.redact_exc(exc))
+            error = CrawlError("unknown", crypto.redact_exc(exc, secrets=(password,)))
+            trace = _diag_trace(ctx, "scrape_branch", exc, secret=password)
             break
-    db.set_branch_status(bid, "failed", attempts=attempts, executing=True,
-                         error=crypto.redact(error.labeled() if error else "[unknown] Gagal tanpa detail"))
+    db.set_branch_status(
+        bid, "failed", attempts=attempts, executing=True,
+        error=crypto.redact(error.labeled() if error else "[unknown] Gagal tanpa detail", secrets=(password,)),
+        trace=trace,
+    )
 
 
 def _self_check() -> None:
@@ -347,6 +411,23 @@ def _self_check() -> None:
         db.set_job_status(j4, "running")
         run_job(j4, None)
         assert db.get_job(j4)["status"] == "failed" and db.get_job(j5)["status"] == "queued"
+
+        # 0-cabang gagal login (termasuk redaction literal password) -> jobs.error + error_events tercatat
+        a3 = db.create_account("demo", "A3", "u3", crypto.encrypt("RahasiaSuper123"))
+        class LoginBoomCrawler(FakeCrawler):
+            def login(self, ctx, username, password):
+                raise RuntimeError(f"crash with {password}")
+        get_crawler = lambda code: LoginBoomCrawler()
+        before_ev = db.latest_error_event_id()
+        j6 = db.create_job(a3, "demo", "2026-12-08", "2026-12-08", [])
+        db.set_job_status(j6, "running")
+        run_job(j6, None)
+        row6 = db.get_job(j6)
+        assert row6["status"] == "failed" and "[unknown]" in (row6["error"] or "")
+        assert "RahasiaSuper123" not in (row6["error"] or "") and "RahasiaSuper123" not in (row6["trace"] or "")
+        assert "Traceback:" in (row6["trace"] or "")
+        evs = db.list_error_events_after(before_ev)
+        assert len(evs) == 1 and evs[0]["job_id"] == j6 and evs[0]["kind"] == "scrape"
 
         # setting DB max_parallel (default, ubah, clamp)
         assert get_max_parallel() == DEFAULT_PARALLEL

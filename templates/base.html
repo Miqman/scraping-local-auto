@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/static/app.css?v=6">
   <script src="/static/htmx.min.js?v=6" defer></script>
   <script src="/static/lucide.min.js?v=6" defer></script>
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=8" defer></script>
 </head>
 <body class="h-screen overflow-hidden flex" hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
 
@@ -69,6 +69,11 @@
           <li>
             <a href="/plugins" title="Import POS" class="flex items-center gap-3 px-3 py-2 rounded-control text-[13px] font-medium transition-colors {% if active_page == 'plugins' %}bg-primary-subtle text-primary font-semibold{% else %}text-muted hover:text-ink hover:bg-surface-hover{% endif %}">
               <i data-lucide="package-plus" class="w-4 h-4 stroke-[1.75] shrink-0"></i><span class="sidebar-label">Import POS</span>
+            </a>
+          </li>
+          <li>
+            <a href="/settings" title="Pengaturan" class="flex items-center gap-3 px-3 py-2 rounded-control text-[13px] font-medium transition-colors {% if active_page == 'settings' %}bg-primary-subtle text-primary font-semibold{% else %}text-muted hover:text-ink hover:bg-surface-hover{% endif %}">
+              <i data-lucide="settings" class="w-4 h-4 stroke-[1.75] shrink-0"></i><span class="sidebar-label">Pengaturan</span>
             </a>
           </li>
         </ul>

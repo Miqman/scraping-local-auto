@@ -164,6 +164,13 @@ def init() -> None:
             c.execute("ALTER TABLE jobs ADD COLUMN auto_upload INTEGER NOT NULL DEFAULT 0")
         if "split_daily" not in jcols:
             c.execute("ALTER TABLE jobs ADD COLUMN split_daily INTEGER NOT NULL DEFAULT 0")
+        if "error" not in jcols:
+            c.execute("ALTER TABLE jobs ADD COLUMN error TEXT")
+        if "trace" not in jcols:
+            c.execute("ALTER TABLE jobs ADD COLUMN trace TEXT")
+        bcols = [r["name"] for r in c.execute("PRAGMA table_info(job_branches)")]
+        if "trace" not in bcols:
+            c.execute("ALTER TABLE job_branches ADD COLUMN trace TEXT")
         # Katalog cabang per akun + pilihan cabang default untuk jadwal otomatis & Job Baru
         c.execute("CREATE TABLE IF NOT EXISTS account_branches ("
                   "account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
@@ -172,6 +179,17 @@ def init() -> None:
                   "PRIMARY KEY (account_id, branch_key))")
         c.execute("CREATE TABLE IF NOT EXISTS app_settings ("
                   "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        # Antrean event error terbaru untuk popup notifikasi pojok kanan bawah
+        c.execute("CREATE TABLE IF NOT EXISTS error_events ("
+                  "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                  "kind TEXT NOT NULL,"
+                  "job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,"
+                  "pos_code TEXT NOT NULL DEFAULT '',"
+                  "account_label TEXT NOT NULL DEFAULT '',"
+                  "stage TEXT NOT NULL DEFAULT '',"
+                  "code TEXT NOT NULL DEFAULT 'unknown',"
+                  "summary TEXT NOT NULL,"
+                  "created_at TEXT NOT NULL)")
         av = c.execute("PRAGMA auto_vacuum").fetchone()[0]
     if av != 2:  # 2 = INCREMENTAL; konversi satu kali agar DELETE bisa menyusutkan file DB
         _vacuum_step(full=True)
@@ -206,7 +224,9 @@ def recover_interrupted() -> int:
                 (ts, j["id"]),
             )
             c.execute(
-                "UPDATE jobs SET status='failed', finished_at=? WHERE id=?", (ts, j["id"])
+                "UPDATE jobs SET status='failed', finished_at=?, "
+                "error=COALESCE(NULLIF(error, ''), '[interrupted] Aplikasi tertutup saat job berjalan; retry untuk melanjutkan.') "
+                "WHERE id=?", (ts, j["id"])
             )
         return len(jobs)
 
@@ -223,6 +243,7 @@ def purge_old_jobs(days: int = RETENTION_DAYS) -> int:
             (cutoff,),
         )
         deleted = cur.rowcount
+        c.execute("DELETE FROM error_events WHERE created_at < ?", (cutoff,))
     if deleted:
         _vacuum_step(full=False)
     return deleted
@@ -428,9 +449,23 @@ def refresh_job_status(job_id: int, executing: bool = False) -> str:
         return status
 
 
+def set_job_error(job_id: int, error: str, trace: Optional[str] = None) -> None:
+    """Simpan error & konteks diagnostik level-job (penting saat job gagal sebelum cabang ada)."""
+    with _write_lock, conn() as c:
+        if trace is not None:
+            c.execute("UPDATE jobs SET error=?, trace=? WHERE id=?", (error, trace, job_id))
+        else:
+            c.execute("UPDATE jobs SET error=? WHERE id=?", (error, job_id))
+
+
+def clear_job_error(job_id: int) -> None:
+    with _write_lock, conn() as c:
+        c.execute("UPDATE jobs SET error='', trace='' WHERE id=?", (job_id,))
+
+
 def set_branch_status(branch_id: int, status: str, error: Optional[str] = None,
                       attempts: Optional[int] = None, trx_count: Optional[int] = None,
-                      executing: bool = False) -> None:
+                      executing: bool = False, trace: Optional[str] = None) -> None:
     ts = now()
     with conn() as c:
         sets = ["status=?", "updated_at=?"]
@@ -438,6 +473,9 @@ def set_branch_status(branch_id: int, status: str, error: Optional[str] = None,
         if error is not None:
             sets.append("error=?")
             vals.append(error)
+        if trace is not None:
+            sets.append("trace=?")
+            vals.append(trace)
         if attempts is not None:
             sets.append("attempts=?")
             vals.append(attempts)
@@ -918,10 +956,12 @@ def account_busy(account_id: int) -> bool:
 def last_job_auth_failed(account_id: int) -> bool:
     """Saran C: job terbaru gagal auth -> tahan jadwal sampai retry/manual (cegah lockout)."""
     with conn() as c:
-        j = c.execute("SELECT id, status FROM jobs WHERE account_id=? ORDER BY id DESC LIMIT 1",
+        j = c.execute("SELECT id, status, error FROM jobs WHERE account_id=? ORDER BY id DESC LIMIT 1",
                       (account_id,)).fetchone()
         if j is None or j["status"] != "failed":
             return False
+        if (j["error"] or "").startswith("[auth]"):
+            return True
         return c.execute("SELECT 1 FROM job_branches WHERE job_id=? AND error LIKE '[auth]%' LIMIT 1",
                          (j["id"],)).fetchone() is not None
 
@@ -1098,3 +1138,32 @@ def list_uploads(q: str = "", page: int = 1, page_size: int = 15) -> dict:
         ).fetchall()
     return {"rows": rows, "total": total, "page": page, "pages": pages,
             "page_size": page_size, "q": q}
+
+
+# ================= Event notifikasi error (popup pojok kanan bawah) =================
+
+def record_error_event(kind: str, job_id: Optional[int], pos_code: str, account_label: str,
+                       stage: str, code: str, summary: str) -> int:
+    ts = now()
+    with _write_lock, conn() as c:
+        cur = c.execute(
+            "INSERT INTO error_events(kind,job_id,pos_code,account_label,stage,code,summary,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (kind, job_id, pos_code or "", account_label or "", stage or "", code or "unknown",
+             (summary or "")[:400], ts),
+        )
+        return cur.lastrowid
+
+
+def latest_error_event_id() -> int:
+    with conn() as c:
+        r = c.execute("SELECT COALESCE(MAX(id), 0) m FROM error_events").fetchone()
+        return int(r["m"]) if r is not None else 0
+
+
+def list_error_events_after(after_id: int, limit: int = 5) -> list:
+    with conn() as c:
+        return c.execute(
+            "SELECT * FROM error_events WHERE id>? ORDER BY id ASC LIMIT ?",
+            (int(after_id), int(limit)),
+        ).fetchall()

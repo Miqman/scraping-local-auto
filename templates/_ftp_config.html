@@ -44,7 +44,7 @@
       </p>
       <div class="flex items-center gap-2.5 shrink-0">
         <button type="button" class="btn-secondary"
-          hx-post="/ftp/test" hx-include="#ftp-form" hx-target="#ftp-config-card" hx-swap="outerHTML">
+          hx-post="/ftp/test" hx-include="#ftp-form" hx-swap="none" hx-disabled-elt="this">
           <i data-lucide="plug-zap" class="w-3.5 h-3.5 text-muted"></i> Tes koneksi
         </button>
         <button type="submit" class="btn-primary px-5">

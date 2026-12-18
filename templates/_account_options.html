@@ -1,7 +1,13 @@
-<option value="">Pilih akun…</option>
 {% for a in accounts %}
-<option value="{{ a.id }}" {% if selected_account_id is defined and a.id == selected_account_id %}selected{% endif %}>{{ a.label }} · {{ a.username }}</option>
+<button type="button" role="option"
+  data-pos-item="{{ (a.label ~ ' ' ~ a.username) | lower }}"
+  data-pos-value="{{ a.id }}"
+  data-pos-text="{{ a.label }} · {{ a.username }}"
+  class="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-surface-hover transition-colors cursor-pointer {{ 'bg-primary-subtle text-primary font-semibold' if selected_account_id is defined and a.id == selected_account_id else 'text-ink' }}">
+  <span class="truncate">{{ a.label }} <span class="font-mono text-[11px] text-subtle">{{ a.username }}</span></span>
+</button>
 {% endfor %}
 {% if not accounts %}
-<option value="" disabled>Belum ada akun untuk POS ini — tambah dulu</option>
+<div class="px-3 py-3 text-center text-[12px] text-subtle">Belum ada akun untuk POS ini — tambah dulu</div>
 {% endif %}
+<div data-pos-empty class="hidden px-3 py-4 text-center text-[12px] text-subtle">Akun tidak ditemukan</div>

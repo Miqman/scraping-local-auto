@@ -87,6 +87,8 @@ transaksi.) Transaksi yang sama tidak disimpan dobel (dedup per akun).
 
 - **Hanya saat aplikasi terbuka.** Aplikasi tertutup = jadwal tidak berjalan; tidak ada backfill
   hari-hari terlewat. Bila interval sudah lewat saat aplikasi dibuka, job dijalankan sekali (catch-up).
+  Agar aplikasi langsung terbuka otomatis tiap PC dinyalakan, aktifkan **Jalankan otomatis saat PC nyala**
+  di menu **Pengaturan** (sidebar Konfigurasi; di sana juga tersedia pengaturan **Maks browser bersamaan**).
 - Akun yang sedang punya job aktif atau masih menunggu **Pilih Cabang** dilewati sampai selesai/dipilih.
 - Bila job terakhir gagal `[auth]` (password salah), jadwal ditahan sampai Anda retry/manual —
   mencegah akun terkunci. Perbarui password lalu retry.

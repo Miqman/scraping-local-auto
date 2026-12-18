@@ -1,7 +1,7 @@
 // T24 (Q4 owner 2026-11-19, PRD §12): wrapper Electron Win-first.
 // Membungkus UI localhost yang ada; sidecar Python (PyInstaller) + Camoufox terbundel.
 // Dev (tidak packaged): sidecar = `python -m app` dari repo induk.
-const { app, BrowserWindow, dialog, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const path = require("path");
 const net = require("net");
 const { spawn } = require("child_process");
@@ -80,12 +80,51 @@ function waitHealthy(timeoutMs = 90000) {
   });
 }
 
+function readAutoStart() {
+  if (!app.isPackaged) return { supported: false, enabled: false, reason: "dev" };
+  if (process.platform !== "win32" && process.platform !== "darwin") {
+    return { supported: false, enabled: false, reason: "os" };
+  }
+  const s = app.getLoginItemSettings();
+  const enabled = process.platform === "win32"
+    ? Boolean(s.openAtLogin && s.executableWillLaunchAtLogin)
+    : Boolean(s.openAtLogin);
+  return { supported: true, enabled };
+}
+
+function registerIpc() {
+  const guard = (event) => {
+    const url = event && event.senderFrame ? event.senderFrame.url : "";
+    if (!url.startsWith(BASE + "/") && url !== BASE) {
+      throw new Error("unauthorized ipc origin");
+    }
+  };
+  ipcMain.handle("auto-start:get", (event) => {
+    guard(event);
+    return readAutoStart();
+  });
+  ipcMain.handle("auto-start:set", (event, want) => {
+    guard(event);
+    const cur = readAutoStart();
+    if (!cur.supported) return cur;
+    const openAtLogin = Boolean(want);
+    app.setLoginItemSettings(
+      openAtLogin ? { openAtLogin: true, enabled: true } : { openAtLogin: false }
+    );
+    return readAutoStart();
+  });
+}
+
 async function createWindow() {
   win = new BrowserWindow({
     width: 1440,
     height: 900,
     title: "Scraping Lokal Otomatis",
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
   });
   win.on("closed", () => { win = null; });
   await win.loadURL(BASE);
@@ -129,6 +168,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    registerIpc();
     await createWindow();
   });
   app.on("window-all-closed", () => app.quit());

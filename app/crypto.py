@@ -72,13 +72,16 @@ _REDACT_PATTERNS = [
 ]
 
 
-def redact(text: str) -> str:
+def redact(text: str, secrets: tuple = ()) -> str:
     if not text:
         return text
     for pat, repl in _REDACT_PATTERNS:
         text = pat.sub(repl, text)
+    for sec in secrets:
+        if sec and len(sec) >= 3:
+            text = text.replace(sec, "[REDACTED]")
     return text
 
 
-def redact_exc(exc: BaseException) -> str:
-    return redact(f"{type(exc).__name__}: {exc}")
+def redact_exc(exc: BaseException, secrets: tuple = ()) -> str:
+    return redact(f"{type(exc).__name__}: {exc}", secrets=secrets)

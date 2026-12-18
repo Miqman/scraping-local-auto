@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Pengaturan{% endblock %}
+{% block breadcrumb %}
+<a href="/" class="text-muted hover:text-ink transition-colors">Konfigurasi</a>
+<span class="text-hairline">/</span>
+<span class="font-semibold text-ink">Pengaturan</span>
+{% endblock %}
+{% block content %}
+<div class="mb-6">
+  <div class="overline mb-1">Konfigurasi · Aplikasi</div>
+  <h1 class="text-[28px] font-bold text-ink tracking-[-0.02em] leading-tight">Pengaturan</h1>
+  <p class="mt-1.5 text-[14px] text-muted max-w-xl leading-relaxed">
+    Atur perilaku aplikasi desktop dan performa scraping lokal di komputer ini.
+  </p>
+</div>
+
+<div class="grid lg:grid-cols-3 gap-6 items-start">
+  <div class="lg:col-span-2 space-y-6">
+    <!-- Startup & Sistem -->
+    <section class="card p-6">
+      <div class="overline mb-1">Sistem · Startup PC</div>
+      <h2 class="text-[16px] font-semibold text-ink">Startup aplikasi</h2>
+      <div class="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="min-w-0">
+          <label for="autostart-toggle" class="text-[13px] font-semibold text-ink cursor-pointer">
+            Jalankan otomatis saat PC nyala
+          </label>
+          <p class="mt-1 text-[12px] text-muted leading-relaxed">
+            Buka aplikasi otomatis setiap Windows/macOS dinyalakan agar <a href="/schedules" class="text-primary hover:underline">Jadwal Otomatis</a>
+            langsung berjalan tanpa perlu membuka aplikasi secara manual.
+          </p>
+          <p id="autostart-note" class="mt-1.5 text-[11px] text-subtle">Memeriksa status startup…</p>
+        </div>
+        <label class="flex items-center cursor-pointer shrink-0">
+          <input type="checkbox" id="autostart-toggle" class="toggle opacity-50 disabled:cursor-not-allowed" disabled
+            aria-label="Jalankan otomatis saat PC nyala">
+        </label>
+      </div>
+    </section>
+
+    <!-- Performa Scraping -->
+    {% include "_settings_parallel.html" %}
+
+    <!-- Diagnostik & Log Aplikasi -->
+    <section class="card p-6">
+      <div class="overline mb-1">Bantuan · Developer</div>
+      <h2 class="text-[16px] font-semibold text-ink">Diagnostik &amp; log aplikasi</h2>
+      <div class="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="min-w-0">
+          <div class="text-[13px] font-semibold text-ink">Salin log aplikasi terakhir</div>
+          <p class="mt-1 text-[12px] text-muted leading-relaxed">
+            Menyalin 100 baris log terakhir beserta versi aplikasi dan daftar plugin aktif.
+            Password, cookie, dan token otomatis disensor (redacted) sehingga aman dikirim ke developer.
+          </p>
+        </div>
+        <button type="button" class="btn-secondary shrink-0"
+          data-copy="/settings/app-log"
+          data-copy-toast="Log aplikasi disalin (redacted) — siap dikirim ke developer">
+          <i data-lucide="copy" class="w-3.5 h-3.5 text-muted"></i> Salin log aplikasi
+        </button>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

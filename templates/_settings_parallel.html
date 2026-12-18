@@ -1,0 +1,25 @@
+<section id="settings-parallel-card" class="card p-6">
+  <div class="overline mb-1">Scraping · Kapasitas</div>
+  <h2 class="text-[16px] font-semibold text-ink">Performa scraping</h2>
+  <div class="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div class="min-w-0">
+      <label for="settings-max-parallel" class="text-[13px] font-semibold text-ink">
+        Maks browser bersamaan
+      </label>
+      <p class="mt-1 text-[12px] text-muted leading-relaxed">
+        Jumlah akun yang bisa di-scrape bersamaan (1–{{ max_parallel_limit }}, default 2). Tiap browser Camoufox memakan ~300–600 MB RAM; berlaku langsung tanpa restart.
+      </p>
+      {% if max_parallel_env %}
+      <p class="mt-1.5 text-[11px] text-warning">Dikunci oleh variabel lingkungan <code class="font-mono">SLA_MAX_PARALLEL={{ max_parallel }}</code>.</p>
+      {% endif %}
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <input type="number" id="settings-max-parallel" name="max_parallel" min="1" max="{{ max_parallel_limit }}" step="1"
+        value="{{ max_parallel }}" {% if max_parallel_env %}disabled{% endif %}
+        class="control w-[90px] px-2 tabular-nums disabled:cursor-not-allowed" aria-label="Maks scraping bersamaan"
+        hx-post="/settings/parallel" hx-trigger="change"
+        hx-target="#settings-parallel-card" hx-swap="outerHTML">
+      <span class="text-[12px] text-subtle whitespace-nowrap">browser</span>
+    </div>
+  </div>
+</section>

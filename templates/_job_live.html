@@ -24,7 +24,8 @@
       {% endif %}
     </div>
     <div class="flex items-center gap-2.5 flex-wrap">
-      {% set has_errors = branches | selectattr('error') | list | length > 0 %}
+      {% set has_branch_errors = branches | selectattr('error') | list | length > 0 %}
+      {% set has_errors = has_branch_errors or job.error or (upload and upload.error) %}
       {% if has_errors %}
       <button type="button" class="btn-ghost px-3" data-copy="/jobs/{{ job.id }}/errors.txt" title="Redacted (S2) — aman dikirim ke developer">
         <i data-lucide="copy" class="w-3.5 h-3.5"></i> Salin detail error
@@ -85,6 +86,19 @@
       <span class="font-semibold">Antri</span> — akun sedang dipakai job lain (E6) atau batas 2 job paralel tercapai (E7).
       Job mulai otomatis begitu slot tersedia; tidak perlu klik apa pun.
     </p>
+  </div>
+  {% endif %}
+
+  {% if job.error and not has_branch_errors %}
+  <div class="rounded-card border border-danger/30 bg-danger-bg px-5 py-3.5 flex items-start gap-3">
+    <i data-lucide="circle-alert" class="w-4 h-4 text-danger mt-0.5 shrink-0"></i>
+    <div class="text-[13px] text-ink leading-relaxed min-w-0">
+      <span class="font-semibold text-danger">Job gagal</span>
+      {% set jcode = job.error.split(']')[0][1:] if job.error.startswith('[') else 'unknown' %}
+      <span class="font-mono text-[11px] font-semibold text-danger bg-danger-bg px-1.5 py-0.5 rounded">{{ jcode }}</span>
+      <span class="text-muted">{{ job.error | redact }}</span>
+      <span class="block mt-0.5 text-[12px] text-subtle">Klik <span class="font-medium text-ink">Salin detail error</span> di atas untuk mengirim log aman (redacted) ke developer.</span>
+    </div>
   </div>
   {% endif %}
 
